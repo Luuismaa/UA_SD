@@ -1,17 +1,20 @@
 package wm.common.kafka;
 
 //Imports de Kafka. Nos las añade Maven (en dependecias añadimos kafka.client)
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
+
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.errors.TopicExistsException;
-
-//Imports necesarios para la implementación
-import java.util.*;
-import java.util.concurrent.ExecutionException;
-import java.util.stream.Collectors;
 
 //Clase de utilidad, no la instanciaremos solo usaremos sus métodos para configurar topics
 public final class KafkaAdmin implements wm.common.interfaces.IKafkaAdmin {
@@ -44,7 +47,7 @@ public final class KafkaAdmin implements wm.common.interfaces.IKafkaAdmin {
             // 2) Nos quedamos solo con los que faltan
             List<NewTopic> nuevos = topics.stream()
                     .filter(t -> !existentes.contains(t))
-                    .map(t -> new NewTopic(t, 1, (short) 1))
+                    .map(t -> new NewTopic(t, 1, (short) 1).configs(Map.of("message.timestamp.type", "LogAppendTime")))
                     .collect(Collectors.toList());
 
             if (nuevos.isEmpty()) {
