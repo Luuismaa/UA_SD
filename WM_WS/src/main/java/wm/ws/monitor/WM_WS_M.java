@@ -65,10 +65,15 @@ public class WM_WS_M {
      */
     private volatile boolean enFuga = false;
     /**
-     * Planificador de tareas: ningún hilo se queda parado esperando. En vez de dormir esperando,
-     * se le pide que ejecute una tarea más tarde (reintento) o cada X tiempo (latido).
-     * Tiene un solo hilo, así que la conexión y el latido nunca se ejecutan a la vez.
-     */
+   * Planificador de tareas:
+   * - Reintentos de conexión con CENTRAL.
+   * - Envío periódico de latidos.
+   * - Comprobación de salud del Engine.
+   *
+   * Tiene dos hilos para permitir que estas tareas se ejecuten
+   * concurrentemente y que una espera de respuesta del Engine
+   * no bloquee los latidos hacia CENTRAL.
+   */
     private final ScheduledExecutorService planificador = Executors.newScheduledThreadPool(2);
     /**
      * Tarea periódica del latido, para poder cancelarla cuando se pierde la conexión.
