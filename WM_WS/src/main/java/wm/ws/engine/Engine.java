@@ -93,6 +93,9 @@ public class Engine {
         if(averiado){
             log("Avería simulada activada. Se enviará KO al monitor");
         }
+        else if(regando){
+            detenerRiego("FUGA");
+        }
         else{
             log("Avería simulada resuelta. Se enviará OK al monitor");
         }
