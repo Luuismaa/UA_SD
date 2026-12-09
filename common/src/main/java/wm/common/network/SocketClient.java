@@ -1,8 +1,10 @@
 package wm.common.network;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+
 import wm.common.interfaces.INetworkClient;
 import wm.common.protocol.SocketProtocol;
-import java.net.*;
-import java.io.*;
 /**
  * Clase que implementa la interfaz INetworkClient para establecer una conexión de red mediante sockets.
  * Esta clase permite conectarse a un servidor, enviar y recibir mensajes, y desconectarse de manera sencilla.
@@ -19,16 +21,36 @@ public class SocketClient implements INetworkClient{
      */
     @Override
     public void connect(String ip, int port) throws IOException {
-        conexion = new ConexionesTramas(new Socket(ip, port));
-
-        //Saludo: ENQ -> el servidor debe responder ACK
-        conexion.enviarByte(SocketProtocol.ENQ);
-        if (conexion.leerByte() != SocketProtocol.ACK) {
-            conexion.cerrar();
+        connect(ip, port, 0);
+    }
+    /**
+     * Conecta al servidor estableciendo un timeout.
+     * @param ip Dirección del servidor.
+     * @param port Puerto del servidor.
+     * @param timeoutMs Tiempo máximo de espera en milisegundos (0 = infinito).
+     */
+    public void connect(String ip, int port, int timeoutMs) throws IOException {
+        Socket socket = new Socket();
+        try {
+            // Timeout también para establecer la conexión
+            socket.connect(new InetSocketAddress(ip, port), timeoutMs);
+            conexion = new ConexionesTramas(socket);
+            // Timeout para las lecturas, incluyendo la espera del ACK
+            conexion.setTimeout(timeoutMs);
+            // Saludo: ENQ -> el servidor debe responder ACK
+            conexion.enviarByte(SocketProtocol.ENQ);
+            if (conexion.leerByte() != SocketProtocol.ACK) {
+                throw new IOException("El servidor no ha respondido ACK al ENQ");
+            }
+            System.out.println("Conectado al servidor en " + ip + ":" + port);
+        } catch (IOException e) {
             conexion = null;
-            throw new IOException("El servidor no ha respondido ACK al ENQ");
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
         }
-        System.out.println("Conectado al servidor en " + ip + ":" + port);
     }
     /**    (non-Javadoc)
      * @see wm.common.interfaces.INetworkClient#disconnect()
