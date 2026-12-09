@@ -47,9 +47,9 @@ public final class KafkaAdmin implements wm.common.interfaces.IKafkaAdmin {
             // 2) Nos quedamos solo con los que faltan
             List<NewTopic> nuevos = topics.stream()
                     .filter(t -> !existentes.contains(t))
+                    //los topics nuevos utilizarán la hora de recepción del broker en lugar del reloj del PC productor
                     .map(t -> new NewTopic(t, 1, (short) 1).configs(Map.of("message.timestamp.type", "LogAppendTime")))
                     .collect(Collectors.toList());
-
             if (nuevos.isEmpty()) {
                 System.out.println("[KAFKA] Todos los topics ya existen (" + topics.size() + ")");
                 return;
