@@ -236,9 +236,18 @@ public class Engine {
         tareaTelemetria = scheduler.scheduleAtFixedRate(this::emitirTelemetria, 1, 1, TimeUnit.SECONDS);
     }
 
-    private void emitirTelemetria(){
-        if(!regando || averiado || !monitorConectado){
-            detenerRiego(averiado ? "FUGA" : "MONITOR_DESCONECTADO");
+    private synchronized void emitirTelemetria(){
+        if(!regando){
+        return;
+        }
+
+        if(averiado){
+            detenerRiego("FUGA");
+            return;
+        }
+
+        if(!monitorConectado){
+            detenerRiego("CENTRAL");
             return;
         }
         volumenAcumuladoLitros = volumenAcumuladoLitros + (caudalLitrosMin/60.0);
