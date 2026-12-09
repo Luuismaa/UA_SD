@@ -10,4 +10,4 @@ services:
       - monitor
     stdin_open: true 
     tty: true        
-    command: ["java", "-jar", "engine.jar", "${KAFKA_IP:-18.211.92.44}:9092", "monitor:6000"]
+    command: ["java", "-jar", "engine.jar", "${KAFKA_IP:-18.211.92.44:9092}", "monitor:6000"]
