@@ -138,8 +138,8 @@ public class Engine {
         }catch(IOException e){
             log("ESTACIÓN AVERIADA: sin conexión con el Monitor (" + e.getMessage() + "). Reintentando en 3s...");
         }finally{
+            monitorConectado = false;
             if(regando){
-                monitorConectado = false;
                 detenerRiego("MONITOR_DESCONECTADO");
             }
             if(clienteMonitor!=null){
