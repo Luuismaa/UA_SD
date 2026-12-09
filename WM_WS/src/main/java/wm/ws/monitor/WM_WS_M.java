@@ -26,6 +26,8 @@ import wm.common.protocol.SocketProtocol;
  * segundo; desde ahí se llamará a notificarFuga() / notificarFugaResuelta().
  */
 public class WM_WS_M {
+
+    private static final int TIMEOUT_CENTRAL_MS = 30000;
     /**
      * Cada cuánto se envía un LATIDO a la Central (la Central da la WS por caída a los 3 s)
      */
@@ -211,7 +213,7 @@ public class WM_WS_M {
     private void intentarConectar(){
       SocketClient cliente = new SocketClient();
       try {
-        cliente.connect(ipCentral, puertoCentral);
+        cliente.connect(ipCentral, puertoCentral, TIMEOUT_CENTRAL_MS);
         cliente.sendMessage("AUTH#" + idWS + "#" + ubicacion);
         String respuesta = cliente.receiveMessage();
         if (respuesta == null) {
