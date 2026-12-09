@@ -176,7 +176,11 @@ public class WM_FO extends JFrame{
                     
                     // Si estamos en modo fichero, continuar al siguiente a los 4 segundos
                     if (lineasFichero != null && indiceFichero < lineasFichero.size()) {
-                        executorFichero.schedule(this::programarSiguienteOrden, 4, TimeUnit.SECONDS);
+                        executorFichero.schedule(
+                            () -> SwingUtilities.invokeLater(this::programarSiguienteOrden),
+                            4,
+                            TimeUnit.SECONDS
+                        );
                     }
                 }
             }
@@ -187,7 +191,11 @@ public class WM_FO extends JFrame{
                 lblEstadoRiego.setForeground((Color.BLACK));
                 //Continuar 4s DESPUÉS de que concluya el riego
                 if(lineasFichero != null && indiceFichero < lineasFichero.size()){
-                     executorFichero.schedule(this::programarSiguienteOrden, 4, TimeUnit.SECONDS);
+                    executorFichero.schedule(
+                        () -> SwingUtilities.invokeLater(this::programarSiguienteOrden),
+                        4,
+                        TimeUnit.SECONDS
+                    );
                 }
             }
             case Topics.FUGA_RIEGO -> {
@@ -270,25 +278,48 @@ public class WM_FO extends JFrame{
         }
     }
     private void programarSiguienteOrden(){
-        if(indiceFichero >= lineasFichero.size()){
-            SwingUtilities.invokeLater(() -> log("[FICHERO] Finalizada la ejecución del archivo"));
-            lineasFichero=null;
+        // Garantizar que este método se ejecuta en el hilo de Swing
+        if(!SwingUtilities.isEventDispatchThread()){
+            SwingUtilities.invokeLater(this::programarSiguienteOrden);
             return;
         }
-        String linea = lineasFichero.get(indiceFichero);
-        indiceFichero++;
-        String[] partes = linea.split("#");
-        // Formato esperado en fichero: WS-03#60
-        if(partes.length >=2){
-            String idWS = partes[0];
-            int duracion = Integer.parseInt(partes[1]);
-            SwingUtilities.invokeLater(() -> log("[FICHERO] Solicitando riego en " + idWS + "por " + duracion +"s"));
+        // Si no hay ningún fichero cargado, no hacemos nada
+        if(lineasFichero == null){
+            return;
+        }
+        // Avanzar por las líneas hasta encontrar una orden válida
+        while(indiceFichero < lineasFichero.size()){
+            int numeroOrden = indiceFichero + 1;
+            String linea = lineasFichero.get(indiceFichero);
+            indiceFichero++;
+            String[] partes = linea.split("#", -1);
+            // Formato esperado: WS-03#60
+            if(partes.length < 2){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: formato incorrecto");
+                continue;
+            }
+            String idWS = partes[0].trim();
+            int duracion;
+            try{
+                duracion = Integer.parseInt(partes[1].trim());
+            }
+            catch(NumberFormatException e){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: duración no numérica");
+                continue;
+            }
+            if(idWS.isEmpty() || duracion <= 0){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: estación o duración no válida");
+                continue;
+            }
+            log("[FICHERO] Solicitando riego en " + idWS + " por " + duracion + "s");
+            // Esperar al RESUMEN o DENEGADA antes de continuar
             kafkaManager.solicitarRiego(idWS, duracion);
+            return;
         }
-        else{
-            //Si hay una linea con formato incorrecto salta de inmediato a la siguiente
-            programarSiguienteOrden();
-        }
+        // No quedan más órdenes: finalizar el modo fichero
+        log("[FICHERO] Finalizada la ejecución del archivo");
+        lineasFichero = null;
+        indiceFichero = 0;
     }
 
     private void log(String mensaje){
