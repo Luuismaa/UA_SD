@@ -59,8 +59,8 @@ public class Engine {
 
     //Datos de telemetría de riego
     private double caudalLitrosMin = 10.0;
-    private double volumenAcumuladoLitros = 0.0;
-    private int tiempoRestanteSegundos = 0;
+    private volatile double volumenAcumuladoLitros = 0.0;
+    private volatile int tiempoRestanteSegundos = 0;
     private int duracionTotalSegundos = 0;
 
     /**
