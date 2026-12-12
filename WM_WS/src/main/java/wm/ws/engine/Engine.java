@@ -57,7 +57,7 @@ public class Engine {
      */
     private INetworkClient clienteMonitor;
     private final KafkaEngineManager kafkaManager;
-    private String idWS = null;
+    private volatile String idWS = null;
     /**
      * Programador de tareas para reintentos de conexión al monitor
      */
@@ -129,13 +129,13 @@ public class Engine {
     /**
      * Alterna el estado de avería de la WS. Si estaba en avería, pasa a disponible; si estaba disponible, pasa a avería.
      */
-    public void alternarAveria(){
+    public synchronized void alternarAveria(){
         averiado = !averiado;
         if(averiado){
             log("Avería simulada activada. Se enviará KO al monitor");
-        }
-        else if(regando){
-            detenerRiego("FUGA");
+            if(regando){
+                detenerRiego("FUGA");
+            }
         }
         else{
             log("Avería simulada resuelta. Se enviará OK al monitor");
@@ -198,7 +198,7 @@ public class Engine {
                         log("Mensaje CLAVE# ignorado: formato de clave no válido");
                     }
                 } else if ("SIN_CLAVE".equals(mensaje)) {
-                    log("El Monitor ha retirado la clave AES (SIN_CLAVE)");
+                    log("Claves revocadas (SIN_CLAVE): el Engine deja de cifrar hasta recibir nueva clave");
                     if (regando) {
                         // Detiene el riego todavía con la clave vieja para que el FIN salga cifrado
                         detenerRiego("CENTRAL");
