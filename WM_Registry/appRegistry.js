@@ -1,123 +1,121 @@
 const fs = require("fs");
-const path = require("path");
 const https = require("https");
 const crypto = require("crypto");
 const express = require("express");
-const bodyParser = require("body-parser");
-/**
- * Instancia principal de la aplicación
- */
-const appRegistry = express();
-// Para poder procesar los parámetros dentro de body como JSON
-appRegistry.use(bodyParser.json());
-/**
- * Configuración (puerto, fichero de datos y certificados HTTPS)
- * @type {number}
- */
-const port = Number(process.env.PORT) || 8443;
-/**
- * Ruta del JSON donde se guardan las estaciones (__dirname es la carpeta donde está appRegistry)
- * @type {string}
- */
-const FICHERO_DATOS = process.env.FICHERO_DATOS || path.join(__dirname, "estaciones.json");
-/**
- * Ruta del archivo con la clave privada
- * @type {string}
- */
-const SSL_KEY = process.env.SSL_KEY_PATH || path.join(__dirname, "certs", "key.pem");
-//Donde buscar el certificado público TLS
-/**
- * Ruta del archivo con el certificado público TLS
- *  @type {string}
- */
-const SSL_CERT = process.env.SSL_CERT_PATH || path.join(__dirname, "certs", "cert.pem");
-/**
- * Duración del token en milisegundos 
- * @type {number}
- */
-const TOKEN_TTL_MS = (Number(process.env.TOKEN_TTL_S) || 3600) * 1000;
-/**
- * Obliga a que los ID de estación tengan el formato WS- seguido exactamente de dos digitos (p. ej: WS-01)
- * @type {RegExp}
- */
+const Database = require("better-sqlite3");
+
+//CONFIGURACIONES
+const PUERTO = Number(process.env.PUERTO) || 8443;
+const RUTA_DB = process.env.RUTA_DB || "/data/central.db";
+const REGISTRY_API_KEY = process.env.REGISTRY_API_KEY;
+const TOKEN_DURACION_S = Number(process.env.TOKEN_DURACION_S) || 3600;
+const TLS_CERT = process.env.TLS_CERT || "/certs/cert.pem";
+const TLS_KEY = process.env.TLS_KEY || "/certs/key.pem";
+const TOKEN_TTL_MS = TOKEN_DURACION_S * 1000;
 const REGEX_ID_WS = /^WS-\d{2}$/;
 
-/**
- * Representa los datos internos almacenados para una estación de riego
- * @typedef {Object} EstacionRegistro
- * @property {string} id - Identificador de la estación (por ejemplo, "WS-01").
- * @property {string} ubicacion - Ubicación física de la estación.
- * @property {string} creadoEn - Fecha y hora de alta.
- * @property {string} tokenHash - Hash SHA-256 del token activo de la estación.
- * @property {string} tokenActualizadoEn - Fecha y hora de emisión o última renovación del token
- * @property {string} expiraEn - Fecha y hora de caducidad del token en formato ISO-8601.
- * @property {number} expiraMs - Marca de tiempo de caducidad del token en milisegundos (epoch).
- */
+if (!REGISTRY_API_KEY) {
+    console.error("ERR: Falta la variable REGISTRY_API_KEY");
+    process.exit(1);
+}
+if (!fs.existsSync(TLS_KEY) || !fs.existsSync(TLS_CERT)) {
+    console.error(`ERR: No se encuentran los certificados TLS en ${TLS_KEY} y ${TLS_CERT}`);
+    process.exit(1);
+}
 
 /**
- * Representa la información pública (sin hash ni marcas internas) devuelta en las consultas.
- * @typedef {Object} VistaPublicaEstacion
- * @property {string} id - Identificador de la estación.
- * @property {string} ubicacion - Ubicación de la estación.
- * @property {string} creadoEn - Fecha de alta en formato
- * @property {string} tokenActualizadoEn - Fecha de última actualización del token.
- * @property {string} expiraEn - Fecha de expiración del token.
- * @property {boolean} tokenVigente - Indica si el token sigue vigente en el momento actual.
+- Conexión a la base de datos SQLite compartida en modo WAL.
+- @type {import("better-sqlite3").Database}
  */
+let db;
+try {
+    db = new Database(RUTA_DB);
+    db.pragma("journal_mode = WAL");
+    db.pragma("busy_timeout = 3000");
+} catch (error) {
+    console.error("ERR: No se pudo abrir la base de datos SQLite en " + RUTA_DB + ":" + error.message);
+    process.exit(1);
+}
 
 /**
- * Credenciales generadas para una estación al darla de alta o renovar su token.
- * @typedef {Object} CredencialesGeneradas
- * @property {string} token - Token en texto plano (hexadecimal de 64 caracteres).
- * @property {string} tokenHash - Hash SHA-256 del token generado.
- * @property {string} actualizadoEn - Fecha y hora de emisión.
- * @property {string} expiraEn - Fecha y hora de expiración.
- * @property {number} expiraMs - Marca de tiempo de expiración en milisegundos.
+- Instancia principal de la aplicación
  */
-
-/**
- *  Lee el fichero estaciones.json. Si no existe lo crea vacío {}
- * @returns {Object<string, estacionRegistro>} Mapa de estaciones indexada por su ID
- */
-function leerEstaciones() {
-    try {
-        //Comprueba si el fichero de estaciones todavía no existe en el disco
-        if (!fs.existsSync(FICHERO_DATOS)) {
-            //Si no existe lo crea vacío
-            fs.writeFileSync(FICHERO_DATOS, "{}", "utf8");
-            return {};
-        }
-        //Lee ael contenido del fichero
-        const datos = fs.readFileSync(FICHERO_DATOS, "utf8");
-        //Si hay contenido lo parsea a objeto JS, si esá vacío o solo tiene espacios, devuelve {}
-        return datos.trim() ? JSON.parse(datos) : {};
-    } catch (error) {
-        console.error("Error leyendo fichero JSON:", error);
-        return {};
+const appRegistry = express();
+// Para poder procesar los parámetros como JSON
+appRegistry.use(express.json());
+//Si el JSON está mal formado
+appRegistry.use((err, req, res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+        return res.status(400).json({ error: "Cuerpo JSON mal formado" });
     }
-}
+    return next(err);
+});
+
 /**
- * Guarda el objeto completo de estaciones en formato JSON.
+- Devuelve la fecha en formato ISO-8601 con desplazamiento horario local
+- (ej. 2026-12-12T10:31:07+01:00).
  *
- * @param {Object<string, EstacionRegistro>} estaciones - Mapa de estaciones a persistir.
- * @returns {void}
+- @param {Date} [fecha=new Date()] - Fecha a formatear.
+- @returns {string} Fecha formateada en ISO-8601 con zona horaria.
  */
-function guardarEstaciones(estaciones) {
-    //Serializa el objeto estaciones a json con sangría 2 espacios
-    fs.writeFileSync(FICHERO_DATOS, JSON.stringify(estaciones, null, 2), "utf8");
+function fechaIsoConZona(fecha = new Date()) {
+    function pad(n) {
+        return String(n).padStart(2, "0");
+    }
+    const offsetMin = -fecha.getTimezoneOffset();
+    let signo = "";
+    if (offsetMin >= 0) {
+        signo = "+";
+    } else {
+        signo = "-";
+    }
+    const absMin = Math.abs(offsetMin);
+    return `${fecha.getFullYear()}-${pad(fecha.getMonth() + 1)}-${pad(fecha.getDate())}` +
+        `T${pad(fecha.getHours())}:${pad(fecha.getMinutes())}:${pad(fecha.getSeconds())}` +
+        `${signo}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
 }
+
 /**
- * Genera un token aleatorio seguro, calcula su hash SHA-256 y fija su fecha de expiración.
+- Comparación en tiempo cte para evitar ataques de temporización.
  *
- * @returns {CredencialesGeneradas} Objeto con el token, su hash y los datos de vigencia.
+- @param {string} a - Primera cadena a comparar.
+- @param {string} b - Segunda cadena a comparar.
+- @returns {boolean} `true` si ambas cadenas coinciden exactamente; `false` en caso contrario.
+ */
+function compararSeguro(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") {
+        return false;
+    }
+    const bufA = Buffer.from(a, "utf8");
+    const bufB = Buffer.from(b, "utf8");
+    if (bufA.length !== bufB.length) {
+        return false;
+    }
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+- Calcula el hash SHA-256 de un texto en formato hexadecimal.
+ *
+- @param {string} texto - Cadena de entrada.
+- @returns {string} Hash SHA-256 en hexadecimal.
+ */
+function sha256Hex(texto) {
+    return crypto.createHash("sha256").update(texto).digest("hex");
+}
+
+/**
+- Genera un token aleatorio seguro, calcula su hash SHA-256 y fija su fecha de expiración.
+ *
+- @returns {CredencialesGeneradas} Objeto con el token, su hash y los datos de vigencia.
  */
 function generarCredenciales() {
     //Genera 32 bytes aleatorios y los pasa a hexadecimal
     const token = crypto.randomBytes(32).toString("hex");
     //Calcula el hash SHA-256 del token para guardarlo en vez de guardar el token en claro
-    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-    //Guarda la marca de tiempo actual en milisegundos
-    const ahora = Date.now();
+    const tokenHash = sha256Hex(token);
+    const ahora = new Date();
+    const expira = new Date(ahora.getTime() + TOKEN_TTL_MS);
     //Devuelve un objeto con el token, el hash y las fechas de creación y expiración
     return {
         //token generado
@@ -125,43 +123,84 @@ function generarCredenciales() {
         //hash 256-almacenado 
         tokenHash,
         //fecha/hora actual
-        actualizadoEn: new Date(ahora).toISOString(),
+        actualizadoEn: fechaIsoConZona(ahora),
         //fecha/hora de caducidad
-        expiraEn: new Date(ahora + TOKEN_TTL_MS).toISOString(),
-        //momento exacto de caducidad en ms
-        expiraMs: ahora + TOKEN_TTL_MS
-    };
-}
-/**
- * Construye la vista pública de una estación omitiendo campos sensibles como `tokenHash`.
- *
- * @param {EstacionRegistro} est - Ficha interna de la estación.
- * @returns {VistaPublicaEstacion} Datos públicos y estado de vigencia del token.
- */
-function vistaPublica(est) {
-    //Versión segura de la estación para respuestas de consulta
-    return {
-        //Identificador de la estación
-        id: est.id,
-        //Ubicacion registrada
-        ubicacion: est.ubicacion,
-        //Fecha de alta
-        creadoEn: est.creadoEn,
-        //Fecha de última renovación del token
-        tokenActualizadoEn: est.tokenActualizadoEn,
-        //Fecha de expiración del token
-        expiraEn: est.expiraEn,
-        //Boolean que indica si el token sigue vigente
-        tokenVigente: Date.now() < est.expiraMs
+        expiraEn: fechaIsoConZona(expira)
     };
 }
 
 /**
- * Ruta de comprobación inicial del servicio.
- * @name GET /
- * @function
- * @param {import("express").Request} request - Petición HTTP entrante.
- * @param {import("express").Response} response - Respuesta HTTP saliente.
+- Construye la vista pública de una estación omitiendo campos sensibles como `tokenHash`.
+ *
+- @param {EstacionRegistro} fila - Ficha interna de la estación.
+- @returns {VistaPublicaEstacion} Datos públicos y estado de vigencia del token.
+ */
+function vistaPublica(fila) {
+    const expiraMs = fila.token_expira ? Date.parse(fila.token_expira) : 0;
+    //Versión segura de la estación para respuestas de consulta
+    return {
+        //Identificador de la estación
+        id: fila.id,
+        //Ubicacion registrada
+        ubicacion: fila.ubicacion,
+        //Fecha de alta
+        creadoEn: fila.fecha_alta,
+        //Fecha de expiración del token
+        expiraEn: fila.token_expira,
+        //Boolean que indica si el token sigue vigente
+        tokenVigente: Number.isFinite(expiraMs) && Date.now() < expiraMs
+    };
+}
+
+/**
+- Registra un evento en la tabla auditoría sin tumbar el proceso si falla la BD.
+ *
+- @param {string} actor - Entidad que origina la acción (ej. `WS-03` o `REGISTRY`).
+- @param {string|null} ip - Dirección IP del cliente.
+- @param {string} accion - Tipo de evento (`ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `ERROR`).
+- @param {string} resultado - Resultado de la operación (`OK`, `KO`, `INFO`, `ERROR`).
+- @param {string} descripcion - Detalle del evento sin incluir tokens ni claves.
+ */
+function auditar(actor, ip, accion, resultado, descripcion) {
+    try {
+        db.prepare(
+            "INSERT INTO auditoria (fecha, actor, ip, accion, resultado, descripcion) VALUES (?, ?, ?, ?, ?, ?)"
+        ).run(fechaIsoConZona(), actor || "REGISTRY", ip || null, accion, resultado, descripcion);
+    } catch (error) {
+        console.error("ERR escribiendo en auditoria: ", error.message);
+    }
+}
+
+/**
+- Middleware de autenticación Bearer obligatorio para todas las rutas.
+ *
+- @param {import("express").Request} req - Petición HTTP entrante.
+- @param {import("express").Response} res - Respuesta HTTP saliente (`401` si no está autorizado).
+- @param {import("express").NextFunction} next - Siguiente middleware o ruta si la clave coincide.
+ */
+function verificarBearer(req, res, next) {
+    const cabecera = req.header("authorization") || "";
+    const prefijo = "Bearer ";
+    if (!cabecera.startsWith(prefijo)) {
+        auditar("REGISTRY", req.ip, "AUTH", "KO", `Cabecera Authorization ausente o inválida en ${req.method} ${req.originalUrl}`);
+        return res.status(401).json({ error: "No autorizado" });
+    }
+    const claveRecibida = cabecera.slice(prefijo.length);
+    if (!compararSeguro(claveRecibida, REGISTRY_API_KEY)) {
+        auditar("REGISTRY", req.ip, "AUTH", "KO", `API Key inválida en ${req.method} ${req.originalUrl}`);
+        return res.status(401).json({ error: "No autorizado" });
+    }
+    return next();
+}
+
+appRegistry.use(verificarBearer);
+
+/**
+- Ruta de comprobación inicial del servicio.
+- @name GET /
+- @function
+- @param {import("express").Request} request - Petición HTTP entrante.
+- @param {import("express").Response} response - Respuesta HTTP saliente.
  */
 //Registra una ruta get en la raíz
 appRegistry.get("/", (request, response) => {
@@ -170,176 +209,221 @@ appRegistry.get("/", (request, response) => {
 });
 
 /**
- * Consulta y devuelve el listado de todas las estaciones registradas, ordenadas por ID.
- * @name GET /estaciones
- * @function
- * @param {import("express").Request} request - Petición HTTP entrante.
- * @param {import("express").Response} response - Respuesta HTTP con el array de estaciones.
+- Consulta y devuelve el listado de todas las estaciones registradas, ordenadas por ID.
+- @name GET /estaciones
+- @function
+- @param {import("express").Request} request - Petición HTTP entrante.
+- @param {import("express").Response} response - Respuesta HTTP con el array de estaciones.
  */
-appRegistry.get("/estaciones", (request, response) => {
-    //Registra la petición en consola
-    console.log("Listado de todas las estaciones");
-    //Carga los datos actuales
-    const estaciones = leerEstaciones();
-    //Extrae todos los objetos de estación como array
-    //.sort los ordena alfabéticamente por id (WS-01, WS-02 ...)
-    //.map transforma cada estación a su vista pública sin datos sensibles
-    const lista = Object.values(estaciones)
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .map(vistaPublica);
-    //Comprueba si hay estaciones registradas
-    if (lista.length > 0) {
-        //Devuelve el array en JSON
-        response.json(lista);
-    //Si no hay ninguna devuelve un array vacío
-    } else {
-        response.json([]);
+// GET /estaciones
+appRegistry.get("/estaciones", (req, res) => {
+    try {
+        const filas = db.prepare(
+            "SELECT id, ubicacion, fecha_alta, token_expira FROM estacion WHERE registrada = 1 ORDER BY id ASC"
+        ).all();
+        res.json(filas.map(vistaPublica));
+    } catch (error) {
+        console.error("ERR GET /estaciones:", error.message);
+        auditar("REGISTRY", req.ip, "ERROR", "ERROR", "Error de BD en GET /estaciones");
+        res.status(503).json({ error: "Error accediendo a la base de datos" });
     }
-});
-/**
- * Consulta los datos de una estación concreta a partir de su identificador en la URL.
- * @name GET /estaciones/:id
- * @function
- * @param {import("express").Request} request - Petición con `params.id` (ID de estación).
- * @param {import("express").Response} response - Respuesta HTTP (`200` con la estación o `404` si no existe).
- */
-appRegistry.get("/estaciones/:id", (request, response) => {
-    //Extrae el valor de id (WS-01)
-    const { id } = request.params;
-    //Imprime el log de la consulta
-    console.log("Obtener datos de la estación " + id);
-    //Lee las estaciones guardadas
-    const estaciones = leerEstaciones();
-    //Si no existe una clave con ese id responde con 404 Not Found y corta la ejecución
-    if (!estaciones[id]) {
-        return response.status(404).json({ error: "Estación no encontrada: " + id });
-    }
-    //Si existe, devuelve sus datos públicos en JSON
-    response.json(vistaPublica(estaciones[id]));
-});
-/**
- * Registra una nueva estación (`id` y `ubicacion` en el body) y emite su token inicial.
- * @name POST /estaciones
- * @function
- * @param {import("express").Request} request - Petición con `{ id, ubicacion }` en `body`.
- * @param {import("express").Response} response - Respuesta HTTP (`201` con los datos y el token, `400` o `409` en error).
- */
-appRegistry.post("/estaciones", (request, response) => {
-    //Imprime el log de la consulta
-    console.log("Alta de nueva estación");
-    //Extrae ID y ubicación del cuerpo JSON {} si no viene nada
-    const { id, ubicacion } = request.body || {};
-    //Valuda que id exista y cumpla WS-XX
-    if (!id || !REGEX_ID_WS.test(id)) {
-        //Si falla devuelve 400 Bad Request
-        return response.status(400).json({ error: "ID inválido. Formato esperado: WS-XX (ej. WS-01)" });
-    }
-    //Valida que ubicación no esté vacía ni contenga #
-    if (!ubicacion || !ubicacion.trim() || ubicacion.includes("#")) {
-        //Si falla devuelve 400 Bad Request
-        return response.status(400).json({ error: "La ubicación es obligatoria y no puede contener '#'" });
-    }
-    //Lee el estado actual de las estaciones
-    const estaciones = leerEstaciones();
-    //Comprueba si ya existe una estación con ese id
-    if (estaciones[id]) {
-        //Si existe devuelve 409 Conflict
-        return response.status(409).json({ error: "La estación " + id + " ya está registrada" });
-    }
-    //Genera el token, su hash y fechas
-    const cred = generarCredenciales();
-    //Crea ka ficha de la nueva estación en el objeto
-    estaciones[id] = {
-        id,
-        ubicacion: ubicacion.trim(),
-        creadoEn: cred.actualizadoEn,
-        tokenHash: cred.tokenHash,
-        tokenActualizadoEn: cred.actualizadoEn,
-        expiraEn: cred.expiraEn,
-        expiraMs: cred.expiraMs
-    };
-    //Persiste el cambio en estaciones.json
-    guardarEstaciones(estaciones);
-    //201 Created
-    response.status(201).json({
-        mensaje: "Estación registrada",
-        ...vistaPublica(estaciones[id]),
-        //Devuelve el token en claro por única vez al dar de alta
-        token: cred.token
-    });
 });
 
 /**
- * Renueva el token de una estación existente y actualiza su fecha de expiración.
- * @name PUT /estaciones/:id/token
- * @function
- * @param {import("express").Request} request - Petición con `params.id` de la estación.
- * @param {import("express").Response} response - Respuesta HTTP (`200` con el nuevo token o `404` si no existe).
+- Consulta los datos de una estación concreta a partir de su identificador en la URL.
+- @name GET /estaciones/:id
+- @function
+- @param {import("express").Request} request - Petición con `params.id` (ID de estación).
+- @param {import("express").Response} response - Respuesta HTTP (`200` con la estación o `404` si no existe).
  */
-appRegistry.put("/estaciones/:id/token", (request, response) => {
-    const { id } = request.params;
-    console.log("Renovar token de la estación " + id);
-    const estaciones = leerEstaciones();
+// GET /estaciones/:id
+appRegistry.get("/estaciones/:id", (req, res) => {
+    const { id } = req.params;
+    try {
+        const fila = db.prepare(
+            "SELECT id, ubicacion, fecha_alta, token_expira FROM estacion WHERE id = ? AND registrada = 1"
+        ).get(id);
 
-    if (!estaciones[id]) {
-        //404 Not Found 
-        return response.status(404).json({ error: "Estación no encontrada: " + id });
+        if (!fila) {
+            return res.status(404).json({ error: "Estación no encontrada: " + id });
+        }
+        return res.json(vistaPublica(fila));
+    } catch (error) {
+        console.error(`ERR GET /estaciones/${id}:`, error.message);
+        auditar(id, req.ip, "ERROR", "ERROR", "Error de BD en GET /estaciones/" + id);
+        return res.status(503).json({ error: "Error accediendo a la base de datos" });
     }
-    //Nuevo token y nueva fecha de expiración
-    const cred = generarCredenciales();
-    estaciones[id].tokenHash = cred.tokenHash;
-    estaciones[id].tokenActualizadoEn = cred.actualizadoEn;
-    estaciones[id].expiraEn = cred.expiraEn;
-    estaciones[id].expiraMs = cred.expiraMs;
-    guardarEstaciones(estaciones);
-
-    response.json({
-        mensaje: "Token renovado",
-        ...vistaPublica(estaciones[id]),
-        //Nuevo token en claro
-        token: cred.token
-    });
 });
 
 /**
- * Da de baja (elimina) una estación registrada a partir de su identificador.
- * @name DELETE /estaciones/:id
- * @function
- * @param {import("express").Request} request - Petición con `params.id` de la estación.
- * @param {import("express").Response} response - Respuesta HTTP (`200` al dar de baja o `404` si no existe).
+- Registra una nueva estación (`id` y `ubicacion` en el body) y emite su token inicial.
+- @name POST /estaciones
+- @function
+- @param {import("express").Request} request - Petición con `{ id, ubicacion }` en `body`.
+- @param {import("express").Response} response - Respuesta HTTP (`201` con los datos y el token, `400` o `409` en error).
  */
-appRegistry.delete("/estaciones/:id", (request, response) => {
-    const { id } = request.params;
-    console.log("Baja de la estación " + id);
-    const estaciones = leerEstaciones();
-
-    if (!estaciones[id]) {
-        return response.status(404).json({ error: "Estación no encontrada: " + id });
+// POST /estaciones
+appRegistry.post("/estaciones", (req, res) => {
+    const { id, ubicacion } = req.body || {};
+    const actor = typeof id === "string" && id.trim() ? id.trim() : "REGISTRY";
+    if (typeof id !== "string" || !REGEX_ID_WS.test(id)) {
+        auditar(actor, req.ip, "ALTA", "KO", "Formato de ID inválido");
+        return res.status(400).json({ error: "ID inválido. Formato esperado: WS-XX (ej. WS-01)" });
     }
-
-    delete estaciones[id];
-    guardarEstaciones(estaciones);
-    response.json({ mensaje: "Estación " + id + " dada de baja" });
+    if (typeof ubicacion !== "string" || !ubicacion.trim() || ubicacion.includes("#")) {
+        auditar(id, req.ip, "ALTA", "KO", "Ubicación vacía o con carácter '#'");
+        return res.status(400).json({ error: "La ubicación es obligatoria y no puede contener '#'" });
+    }
+    const ubicacionLimpia = ubicacion.trim();
+    try {
+        const existente = db.prepare("SELECT id, registrada FROM estacion WHERE id = ?").get(id);
+        if (existente && existente.registrada === 1) {
+            auditar(id, req.ip, "ALTA", "KO", "La estación ya estaba registrada");
+            return res.status(409).json({ error: "La estación " + id + " ya está registrada" });
+        }
+        const cred = generarCredenciales();
+        if (existente) {
+            // Re-alta sobre fila existente (registrada = 0)
+            db.prepare(
+                `UPDATE estacion
+                 SET ubicacion = ?, registrada = 1, fecha_alta = ?, token_hash = ?,
+                     token_expira = ?, clave_aes = NULL, revocada = 0
+                 WHERE id = ?`
+            ).run(ubicacionLimpia, cred.actualizadoEn, cred.tokenHash, cred.expiraEn, id);
+        } else {
+            db.prepare(
+                `INSERT INTO estacion
+                 (id, ubicacion, fuera_servicio, registrada, fecha_alta, token_hash, token_expira, clave_aes, revocada)
+                 VALUES (?, ?, 0, 1, ?, ?, ?, NULL, 0)`
+            ).run(id, ubicacionLimpia, cred.actualizadoEn, cred.tokenHash, cred.expiraEn);
+        }
+        auditar(id, req.ip, "ALTA", "OK", `Estación registrada en ${ubicacionLimpia}`);
+        return res.status(201).json({
+            mensaje: "Estación registrada",
+            id,
+            ubicacion: ubicacionLimpia,
+            creadoEn: cred.actualizadoEn,
+            expiraEn: cred.expiraEn,
+            tokenVigente: true,
+            token: cred.token
+        });
+    } catch (error) {
+        console.error(`ERR POST /estaciones (${id}):`, error.message);
+        auditar(id, req.ip, "ALTA", "ERROR", "Error de BD al dar de alta la estación");
+        return res.status(503).json({ error: "Error accediendo a la base de datos" });
+    }
 });
 
-//Comprueba que existan tanto la clave privada como el certificado.
-if (!fs.existsSync(SSL_KEY) || !fs.existsSync(SSL_CERT)) {
-    console.error("ERR: No se encuentran los certificados TLS en " + SSL_KEY + " y " + SSL_CERT);
-    //Detiene el proceso con código de error 1 porque sin certificados no puede levantar HTTPS.
-    process.exit(1);
-}
+/**
+- Renueva el token de una estación existente y actualiza su fecha de expiración.
+- @name PUT /estaciones/:id/token
+- @function
+- @param {import("express").Request} request - Petición con `params.id` de la estación.
+- @param {import("express").Response} response - Respuesta HTTP (`200` con el nuevo token o `404` si no existe).
+ */
+// PUT /estaciones/:id/token
+appRegistry.put("/estaciones/:id/token", (req, res) => {
+    const { id } = req.params;
+    const { tokenActual } = req.body || {};
+    try {
+        const fila = db.prepare(
+            "SELECT id, ubicacion, fecha_alta, token_hash, token_expira FROM estacion WHERE id = ? AND registrada = 1"
+        ).get(id);
+        if (!fila) {
+            auditar(id, req.ip, "RENOVAR_TOKEN", "KO", "Estación no encontrada o no registrada");
+            return res.status(404).json({ error: "Estación no encontrada: " + id });
+        }
+        if (typeof tokenActual !== "string" || !tokenActual.trim() || !fila.token_hash) {
+            auditar(id, req.ip, "RENOVAR_TOKEN", "KO", "tokenActual ausente");
+            return res.status(401).json({ error: "tokenActual inválido o ausente" });
+        }
+        // Válido aunque haya caducado, siempre que el hash SHA-256 coincida
+        const hashRecibido = sha256Hex(tokenActual);
+        if (!compararSeguro(hashRecibido, fila.token_hash)) {
+            auditar(id, req.ip, "RENOVAR_TOKEN", "KO", "tokenActual no coincide");
+            return res.status(401).json({ error: "tokenActual inválido" });
+        }
+        const cred = generarCredenciales();
+        db.prepare(
+            "UPDATE estacion SET token_hash = ?, token_expira = ? WHERE id = ?"
+        ).run(cred.tokenHash, cred.expiraEn, id);
+        auditar(id, req.ip, "RENOVAR_TOKEN", "OK", "Token renovado correctamente");
+        return res.json({
+            mensaje: "Token renovado",
+            id: fila.id,
+            ubicacion: fila.ubicacion,
+            creadoEn: fila.fecha_alta,
+            expiraEn: cred.expiraEn,
+            tokenVigente: true,
+            token: cred.token
+        });
+    } catch (error) {
+        console.error(`ERR PUT /estaciones/${id}/token:`, error.message);
+        auditar(id, req.ip, "RENOVAR_TOKEN", "ERROR", "Error de BD al renovar el token");
+        return res.status(503).json({ error: "Error accediendo a la base de datos" });
+    }
+});
 
 /**
- * Crea el objeto de configuración TLS
- * @type {import("https").ServerOptions}
+- Da de baja (elimina) una estación registrada a partir de su identificador.
+- @name DELETE /estaciones/:id
+- @function
+- @param {import("express").Request} request - Petición con `params.id` de la estación.
+- @param {import("express").Response} response - Respuesta HTTP (`200` al dar de baja o `404` si no existe).
+ */
+// DELETE /estaciones/:id (baja lógica: conserva la fila para mantener integridad referencial con riego)
+appRegistry.delete("/estaciones/:id", (req, res) => {
+    const { id } = req.params;
+    try {
+        const fila = db.prepare("SELECT id FROM estacion WHERE id = ? AND registrada = 1").get(id);
+        if (!fila) {
+            auditar(id, req.ip, "BAJA", "KO", "Estación no encontrada o ya dada de baja");
+            return res.status(404).json({ error: "Estación no encontrada: " + id });
+        }
+        db.prepare(
+            "UPDATE estacion SET registrada = 0, token_hash = NULL, token_expira = NULL, clave_aes = NULL WHERE id = ?"
+        ).run(id);
+        auditar(id, req.ip, "BAJA", "OK", "Estación dada de baja");
+        return res.json({ mensaje: "Estación " + id + " dada de baja" });
+    } catch (error) {
+        console.error(`ERR DELETE /estaciones/${id}:`, error.message);
+        auditar(id, req.ip, "BAJA", "ERROR", "Error de BD al dar de baja la estación");
+        return res.status(503).json({ error: "Error accediendo a la base de datos" });
+    }
+});
+
+/**
+- Crea el objeto de configuración TLS
+- @type {import("https").ServerOptions}
  */
 const opcionesHTTPS = {
     //Lee el contenido de key.pem.
-    key: fs.readFileSync(SSL_KEY),
+    key: fs.readFileSync(TLS_KEY),
     //Lee el contenido de cert.pem.
-    cert: fs.readFileSync(SSL_CERT)
+    cert: fs.readFileSync(TLS_CERT)
 };
-//crea el servidor HTTPS pasando las opciones TLS y la app Express, y lo pone a escuchar en port.
-https.createServer(opcionesHTTPS, appRegistry).listen(port, () => {
-    console.log(`Ejecutando WM_Registry (API REST HTTPS) en https://localhost:${port}`);
+
+/**
+- Servidor HTTPS activo de WM_Registry.
+- @type {import("https").Server}
+ */
+const servidor = https.createServer(opcionesHTTPS, appRegistry).listen(PUERTO, () => {
+    console.log(`WM_Registry (HTTPS) escuchando en puerto ${PUERTO} usando BD ${RUTA_DB}`);
 });
+
+/**
+- Cierra el servidor HTTPS y la conexión SQLite de forma ordenada al detener el proceso.
+ */
+function cerrarLimpiamente() {
+    servidor.close(() => {
+        try {
+            db.close();
+        } catch (e) {
+            console.error("ERR cerrando SQLite:", e.message);
+        }
+        process.exit(0);
+    });
+}
+
+process.on("SIGINT", cerrarLimpiamente);
+process.on("SIGTERM", cerrarLimpiamente);
