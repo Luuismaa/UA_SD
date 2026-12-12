@@ -32,36 +32,36 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 **Hecho cuando:** un cliente TLS conecta e intercambia tramas, y un cliente sin TLS falla.
 
 ### Bloque 3. Migración de la BD (45 min) 🔴 → desbloquea el Registry
-- [ ] `BaseDatos.inicializar()`: `PRAGMA journal_mode=WAL` y `busy_timeout=3000`.
-- [ ] Añadir las columnas nuevas de `estacion` solo si faltan (`PRAGMA table_info`) y crear `estado_ws`, `clima`, `componente` y `auditoria` (§3).
-- [ ] Quitar las estaciones de `datos_iniciales.sql`.
-- [ ] La Central muestra solo las estaciones con `registrada = 1`.
-- [ ] Métodos nuevos: leer credenciales de una WS, guardar y borrar la clave AES, marcar como revocada.
+- [x] `BaseDatos.inicializar()`: `PRAGMA journal_mode=WAL` y `busy_timeout=3000`.
+- [x] Añadir las columnas nuevas de `estacion` solo si faltan (`PRAGMA table_info`) y crear `estado_ws`, `clima`, `componente` y `auditoria` (§3).
+- [x] Quitar las estaciones de `datos_iniciales.sql`.
+- [x] La Central muestra solo las estaciones con `registrada = 1`.
+- [x] Métodos nuevos: leer credenciales de una WS, guardar y borrar la clave AES, marcar como revocada.
 - [ ] Avisar a Jaime: el Registry ya puede escribir en `estacion`.
 
 ### Bloque 4. Auditoría (45 min) 🔴
-- [ ] Clase `Auditoria.registrar(actor, ip, accion, resultado, descripcion)`: hace un INSERT y saca una línea por consola. **Nunca lanza excepciones** y nunca recibe secretos.
+- [x] Clase `Auditoria.registrar(actor, ip, accion, resultado, descripcion)`: hace un INSERT y saca una línea por consola. **Nunca lanza excepciones** y nunca recibe secretos.
 
 ### Bloque 5. `AUTH` y `REAUTH` con token (1 h 30 min) 🔴
-- [ ] `ManejadorMonitor`: aceptar `AUTH#id#token` y `REAUTH#id#token`, con las comprobaciones de §5 en orden.
-- [ ] Reutilizar la clave si ya existe (D12) o generar una nueva → `AUTH_OK#id#clave`. Rechazos con `AUTH_KO#id#motivo`.
-- [ ] La ubicación se lee de la BD (ya no viene en el `AUTH`). Si la WS se registró después de arrancar la Central, se carga en ese momento.
-- [ ] Después del AUTH, todos los mensajes van con `ENC#`: descifrar `LATIDO`, `FUGA`, `FUGA_RESUELTA` y `CLAVE_OK`.
-- [ ] Guardar la IP del Monitor y auditar cada AUTH (OK y KO) con la IP.
+- [x] `ManejadorMonitor`: aceptar `AUTH#id#token` y `REAUTH#id#token`, con las comprobaciones de §5 en orden.
+- [x] Reutilizar la clave si ya existe (D12) o generar una nueva → `AUTH_OK#id#clave`. Rechazos con `AUTH_KO#id#motivo`.
+- [x] La ubicación se lee de la BD (ya no viene en el `AUTH`). Si la WS se registró después de arrancar la Central, se carga en ese momento.
+- [x] Después del AUTH, todos los mensajes van con `ENC#`: descifrar `LATIDO`, `FUGA`, `FUGA_RESUELTA` y `CLAVE_OK`.
+- [x] Guardar la IP del Monitor y auditar cada AUTH (OK y KO) con la IP.
 
 **Hecho cuando:** con una WS dada de alta, el `AUTH` correcto recibe la clave, y un token malo, caducado o de una WS no registrada recibe su `AUTH_KO`.
 
 ### Bloque 6. Cifrado en Kafka (1 h 30 min) 🔴
-- [ ] `ordenesRiego`: cifrar con la clave de la WS. Si no tiene clave, no se envía y se registra.
-- [ ] Al consumir, aplicar las reglas de §7: `ENC#` obligatorio en `inicioRiego`, `estadoRiegoWS` y `finRiego`; en `solicitarRiego`, `MANUAL` cifrado o un FO en claro.
-- [ ] Si falla el descifrado: `estado_ws.error`, el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."* y la auditoría, **solo al cambiar de estado**. Al recuperarse: *"comunicación restablecida"*.
-- [ ] WM_FO: añadir su IP a `SOLICITUD` (§7). La Central acepta 4 o 5 campos.
-- [ ] Auditar `SOLICITUD_RIEGO` (con la IP del FO), `RIEGO_AUTORIZADO` / `DENEGADO`, `INICIO`, `FIN` y `FUGA`.
+- [x] `ordenesRiego`: cifrar con la clave de la WS. Si no tiene clave, no se envía y se registra.
+- [x] Al consumir, aplicar las reglas de §7: `ENC#` obligatorio en `inicioRiego`, `estadoRiegoWS` y `finRiego`; en `solicitarRiego`, `MANUAL` cifrado o un FO en claro.
+- [x] Si falla el descifrado: `estado_ws.error`, el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."* y la auditoría, **solo al cambiar de estado**. Al recuperarse: *"comunicación restablecida"*. (De momento el error vive en memoria y sale en el panel; se escribe en `estado_ws` en el bloque 8.)
+- [x] WM_FO: añadir su IP a `SOLICITUD` (§7). La Central acepta 4 o 5 campos.
+- [x] Auditar `SOLICITUD_RIEGO` (con la IP del FO), `RIEGO_AUTORIZADO` / `DENEGADO`, `INICIO`, `FIN` y `FUGA`.
 
 ### Bloque 7. Causas de fuera de servicio y revocación (1 h 30 min) 🔴
-- [ ] `Estacion`: conjunto de causas (`MANUAL`, `CLIMA`, `REVOCADA`). Está FUERA_SERVICIO si hay alguna. `activar` solo quita `MANUAL`.
-- [ ] Botón "Revocar claves" en el panel web (`PanelWeb` + `panel.html`). 🟡 También en la ventana Swing.
-- [ ] Secuencia de revocación de §12, y `CLAVE_OK` → el `ACTIVAR` que estuviera pendiente.
+- [x] `Estacion`: conjunto de causas (`MANUAL`, `CLIMA`, `REVOCADA`). Está FUERA_SERVICIO si hay alguna. `activar` solo quita `MANUAL`.
+- [x] Botón "Revocar claves" en el panel web (`PanelWeb` + `panel.html`). 🟡 También en la ventana Swing.
+- [x] Secuencia de revocación de §12, y `CLAVE_OK` → el `ACTIVAR` que estuviera pendiente.
 
 **Objetivo del sábado por la noche:** con el Monitor y el Engine de Jaime → alta en el Registry → AUTH → riego cifrado → revocar → REAUTH.
 

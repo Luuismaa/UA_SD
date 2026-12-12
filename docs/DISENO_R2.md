@@ -120,8 +120,9 @@ CREATE TABLE auditoria (                          -- ★ solo INSERT, nunca UPDA
 
 - **Migración:** la BD que ya está en AWS se actualiza con `ALTER TABLE estacion ADD COLUMN ...`. Las estaciones de la R1 quedan con `registrada = 0`, así que tienen que darse de alta en el Registry. Sirve para enseñar que "una WS no registrada no puede autenticarse".
 - `datos_iniciales.sql`: se quitan las estaciones y se dejan los operarios.
+- **Altas y bajas en caliente:** el Registry no avisa a la Central. La Central lee las estaciones con `registrada = 1` cada 2 s y actualiza su lista: un alta aparece en el panel en ≤ 2 s y una baja desaparece (si la WS sigue conectada, la conexión se corta en el bloque 5).
 - **Baja:** `registrada = 0` y `token_hash`, `token_expira` y `clave_aes` a NULL. No se borra la fila, porque `riego` la referencia.
-- **Acciones de auditoría:** `ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `REAUTH`, `REVOCACION`, `ERROR_DESCIFRADO`, `SOLICITUD_RIEGO`, `RIEGO_AUTORIZADO`, `RIEGO_DENEGADO`, `INICIO_RIEGO`, `FIN_RIEGO`, `FUGA`, `FUGA_RESUELTA`, `CAMBIO_ESTADO`, `BLOQUEO`, `ACTIVACION`, `ALERTA_CLIMA`, `CANCELACION_ALERTA`, `DESCONEXION`, `ERROR`.
+- **Acciones de auditoría:** `ARRANQUE` (Central), `ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `REAUTH`, `REVOCACION`, `ERROR_DESCIFRADO`, `SOLICITUD_RIEGO`, `RIEGO_AUTORIZADO`, `RIEGO_DENEGADO`, `INICIO_RIEGO`, `FIN_RIEGO`, `FUGA`, `FUGA_RESUELTA`, `CAMBIO_ESTADO`, `BLOQUEO`, `ACTIVACION`, `ALERTA_CLIMA`, `CANCELACION_ALERTA`, `DESCONEXION`, `ERROR`.
 
 ---
 
@@ -157,12 +158,18 @@ Igual que en la R1 (ENQ/ACK, tramas, latido cada 1 s, timeout de 3 s), con estos
 | `AUTH_KO#WS-03#<motivo>` | C → M | No | `NO_REGISTRADA`, `TOKEN_INVALIDO`, `TOKEN_CADUCADO`, `REVOCADA`, `ID_DUPLICADO`, `FORMATO_INVALIDO` |
 | `ENC#` + `LATIDO#WS-03` | M → C | **Sí** | Cada segundo |
 | `ENC#` + `FUGA#WS-03` / `FUGA_RESUELTA#WS-03` | M → C | **Sí** | Como en la R1 |
-| `ENC#` + `CLAVE_OK#WS-03` | M → C | **Sí** | El Engine ya tiene la clave. La Central envía entonces el `ACTIVAR` que tuviera pendiente (tras un `REAUTH`). |
-| `ENC#` + `REVOCADA#WS-03` | C → M | **Sí**, con la clave antigua | La Central lo envía, borra la clave y cierra la conexión |
+| `ENC#` + `CLAVE_OK#WS-03` | M → C | **Sí** | El Engine ya tiene la clave. Si venía de una revocación, se le quita la causa `REVOCADA`. La Central envía al Engine `ACTIVAR` si no le queda ninguna causa o `BLOQUEAR` si le queda alguna (así el Engine siempre acaba como lo tiene apuntado la Central). |
+| `ENC#` + `REVOCADA#WS-03` | C → M | **Sí**, con la clave antigua | La Central lo envía **sin esperar ACK** y cierra la conexión. Al Monitor le llega donde esperaba el ACK de su `LATIDO`: `enviarMensaje` lanza `TramaInesperadaException` (es una `IOException`) y `getTexto()` da el aviso cifrado. Si no lo lee, al reconectar con `AUTH` recibe `AUTH_KO#...#REVOCADA`. |
 
 **Comprobaciones del AUTH, por orden:** ¿`registrada = 1`? → ¿`SHA-256(token) = token_hash`? → ¿`token_expira` todavía no ha pasado? → si es `AUTH`, ¿`revocada = 0`? → ¿no hay otra conexión con ese ID? → `AUTH_OK`.
 
 **`REAUTH` desde el menú:** el Monitor cierra su conexión actual (EOT), abre una nueva y envía `REAUTH`.
+
+**Además (bloque 5):**
+- Si la Central tiene un fallo interno durante el AUTH (p. ej. la BD no responde), **no envía `AUTH_KO`**: cierra la conexión. El Monitor lo trata como "Central no disponible" y reintenta.
+- Si la WS se da de baja en el Registry con el Monitor conectado, la Central **cierra la conexión** (≤ 2 s). Al reconectar, el Monitor recibe `AUTH_KO#...#NO_REGISTRADA`.
+- Un mensaje que no se puede descifrar se ignora (no cuenta su contenido, pero sí como latido) y se audita `ERROR_DESCIFRADO` una vez al empezar y otra al arreglarse.
+- `CLAVE_OK` llega en cada conexión (D15), no solo tras un `REAUTH`: el `ACTIVAR`/`BLOQUEAR` que provoca se puede repetir sin problema.
 
 ---
 
@@ -185,7 +192,6 @@ La **clave del mensaje de Kafka** (idWS o idFO) sigue yendo **en claro**: el Eng
 |---|---|---|---|
 | `solicitarRiego` | FO → C | No | `SOLICITUD#FO-12#WS-03#60#<ipFO>` ★ (se añade la IP) |
 | `solicitarRiego` | E → C | **Sí** | `SOLICITUD#MANUAL#WS-03#60` |
-| `solicitarRiego` | C → C | No | `SOLICITUD#CENTRAL#WS-03#60` (la Central se lo envía a sí misma) |
 | `ordenesRiego` | C → E | **Sí** | `INICIAR`, `PARAR`, `BLOQUEAR`, `ACTIVAR` (como en la R1) |
 | `inicioRiego` | E → C | **Sí** | Como en la R1 |
 | `estadoRiegoWS` | E → C | **Sí** | Como en la R1 |
@@ -196,9 +202,12 @@ La **clave del mensaje de Kafka** (idWS o idFO) sigue yendo **en claro**: el Eng
 1. En `inicioRiego`, `estadoRiegoWS` y `finRiego`, solo se aceptan mensajes `ENC#`. Uno en claro se descarta y se audita.
 2. En `solicitarRiego`:
    - Con `ENC#`: se descifra con la clave de `record.key()` y tiene que dar `SOLICITUD#MANUAL#<id igual a record.key()>`.
-   - En claro: solo se acepta si el solicitante es `FO-xx`. Un `MANUAL` en claro se rechaza.
+   - En claro: solo se acepta si el solicitante es `FO-xx`. Un `MANUAL` o un `CENTRAL` en claro se rechaza (posible suplantación).
+   - Los riegos que pide el propio panel de la Central **ya no pasan por Kafka**: van a una cola interna del consumidor (`solicitarDesdeCentral`). Así nadie puede hacerse pasar por la Central publicando `SOLICITUD#CENTRAL#...`.
 3. Si falla el descifrado: se audita `ERROR_DESCIFRADO`, `estado_ws.error = 'MENSAJES_NO_COMPRENSIBLES'` y el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."*, **solo al cambiar de estado**. Con el primer mensaje que vuelva a descifrarse bien: *"WS X: comunicación restablecida"*.
 4. Una WS sin clave (revocada) no recibe órdenes, y sus mensajes se ignoran (se auditan una vez).
+5. Un mensaje cifrado con la clave de WS-X que habla de otra estación (id interno ≠ `record.key()`) se rechaza y se audita.
+6. Al arrancar, la Central carga las claves de la BD (D12): entiende al Engine aunque su Monitor todavía no se haya vuelto a autenticar.
 
 **Reglas en el Engine:** si falla el descifrado de una orden → *"Mensajes con WM_Central no comprensibles"*, solo al cambiar de estado. Al volver a descifrar bien → *"Comunicación con WM_Central restablecida"*.
 
@@ -290,11 +299,14 @@ para cada WS:
 
 ## 12. Revocación (opción en el panel de la Central)
 
-1. `BLOQUEAR` por Kafka, cifrado con la clave antigua (el Engine corta el riego si lo había y muestra "Fuera de servicio").
-2. `REVOCADA#WS-03` por el socket, cifrado con la clave antigua, y se cierra la conexión.
-3. `clave_aes = NULL`, `revocada = 1`, se añade la causa `REVOCADA` y se audita `REVOCACION`.
-4. El Monitor envía `SIN_CLAVE` al Engine.
-5. Para volver: `REAUTH` desde el menú → clave nueva → el Monitor envía `CLAVE#` al Engine → `CLAVE_OK` a la Central → si no queda ninguna otra causa, `ACTIVAR` (cifrado con la clave nueva).
+1. BD: `clave_aes = NULL`, `revocada = 1`. Va primero: si la BD falla, no se hace nada y el panel lo dice.
+2. Memoria: la WS se queda sin clave y con la causa `REVOCADA`. Se audita `REVOCACION`.
+3. `BLOQUEAR` por Kafka, cifrado con la clave antigua (el Engine corta el riego si lo había y muestra "Fuera de servicio").
+4. Si el Monitor está conectado: `REVOCADA#WS-03` por el socket, cifrado con la clave antigua, y se cierra la conexión. El riego que hubiera se cierra como en cualquier desconexión.
+5. El Monitor envía `SIN_CLAVE` al Engine y deja de reconectarse solo.
+6. Para volver: `REAUTH` desde el menú → clave nueva (la WS sigue `FUERA_SERVICIO` con la causa `REVOCADA`) → el Monitor envía `CLAVE#` al Engine → `CLAVE_OK` a la Central → se quita la causa `REVOCADA` → `ACTIVAR` (cifrado con la clave nueva) si no queda ninguna otra causa; si queda, `BLOQUEAR`.
+
+No se revoca una WS que ya está revocada ni una que todavía no tiene clave, y no hay "revocar todas". El botón "Activar" solo quita la causa `MANUAL`: no sirve para saltarse una revocación ni una alerta de clima.
 
 ---
 
@@ -308,7 +320,8 @@ para cada WS:
 | Front | `PUERTO`, `API_CENTRAL_URL` |
 | WM_W | `OPENWEATHER_API_KEY`, `API_CENTRAL_URL`, `API_CENTRAL_KEY`, `FICHERO_CIUDADES` |
 | Monitor | Las de la R1 + `REGISTRY_URL`, `REGISTRY_API_KEY`, `TRUSTSTORE_PATH`, `TRUSTSTORE_PASSWORD`, `DIR_TOKEN` |
-| Engine, FO | Sin cambios (el FO detecta su IP solo) |
+| Engine | Sin cambios |
+| FO | Sin cambios. Detecta su IP solo (la de la interfaz con la que llega al broker); `FO_IP` opcional para forzarla |
 
 **Fuera de Git** (`.gitignore`): `*.p12` con claves privadas, `*-key.pem`, `.env`. El truststore solo contiene certificados públicos, así que puede ir dentro de la imagen de la WS.
 

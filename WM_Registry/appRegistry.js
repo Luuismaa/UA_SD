@@ -9,8 +9,9 @@ const PUERTO = Number(process.env.PUERTO) || 8443;
 const RUTA_DB = process.env.RUTA_DB || "/data/central.db";
 const REGISTRY_API_KEY = process.env.REGISTRY_API_KEY;
 const TOKEN_DURACION_S = Number(process.env.TOKEN_DURACION_S) || 3600;
-const TLS_CERT = process.env.TLS_CERT || "/certs/cert.pem";
-const TLS_KEY = process.env.TLS_KEY || "/certs/key.pem";
+// Los genera scripts/generar_cert_registry.sh (certificado con SAN). Se montan, nunca van en la imagen
+const TLS_CERT = process.env.TLS_CERT || "/certs/registry-cert.pem";
+const TLS_KEY = process.env.TLS_KEY || "/certs/registry-key.pem";
 const TOKEN_TTL_MS = TOKEN_DURACION_S * 1000;
 const REGEX_ID_WS = /^WS-\d{2}$/;
 
@@ -174,19 +175,37 @@ function vistaPublica(fila) {
 }
 
 /**
+ * Deja la IP del cliente en formato IPv4 normal.
+ * Node escucha en IPv6 y "envuelve" las IPv4 como `::ffff:1.2.3.4`; la Central (Java) las
+ * guarda como `1.2.3.4`. Sin esto, la misma WS aparecería con dos IPs distintas en la auditoría.
+ *
+ * @param {string|null|undefined} ip - IP tal y como la da `req.ip`.
+ * @returns {string|null} IP sin el prefijo `::ffff:`, o `null` si no hay.
+ */
+function normalizarIp(ip) {
+    return ip ? ip.replace(/^::ffff:/, "") : null;
+}
+
+/**
  * Registra un evento en la tabla `auditoria` sin tumbar el proceso si falla la BD.
+ * Es el único punto de escritura en la auditoría, así que aquí se limpian actor e IP para
+ * todas las llamadas:
+ *  - El actor solo puede ser un ID de WS válido (`WS-XX`) o `REGISTRY`. El `id` llega del
+ *    cliente (body o URL): si no tiene el formato, no se escribe tal cual en la auditoría.
+ *  - La IP se normaliza con `normalizarIp`.
  *
  * @param {string} actor - Entidad que origina la acción (ej. `WS-03` o `REGISTRY`).
- * @param {string|null} ip - Dirección IP del cliente.
+ * @param {string|null} ip - Dirección IP del cliente (`req.ip`).
  * @param {string} accion - Tipo de evento (`ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `ERROR`).
  * @param {string} resultado - Resultado de la operación (`OK`, `KO`, `INFO`, `ERROR`).
  * @param {string} descripcion - Detalle del evento sin incluir tokens ni claves.
  */
 function auditar(actor, ip, accion, resultado, descripcion) {
+    const actorSeguro = typeof actor === "string" && REGEX_ID_WS.test(actor) ? actor : "REGISTRY";
     try {
         db.prepare(
             "INSERT INTO auditoria (fecha, actor, ip, accion, resultado, descripcion) VALUES (?, ?, ?, ?, ?, ?)"
-        ).run(fechaIsoConZona(), actor || "REGISTRY", ip || null, accion, resultado, descripcion);
+        ).run(fechaIsoConZona(), actorSeguro, normalizarIp(ip), accion, resultado, descripcion);
     } catch (error) {
         console.error("ERR escribiendo en auditoria:", error.message);
     }
@@ -303,9 +322,9 @@ appRegistry.get("/estaciones/:id", (req, res) => {
  */
 appRegistry.post("/estaciones", (req, res) => {
     const { id, ubicacion } = req.body || {};
-    const actor = typeof id === "string" && id.trim() ? id.trim() : "REGISTRY";
     if (typeof id !== "string" || !REGEX_ID_WS.test(id)) {
-        auditar(actor, req.ip, "ALTA", "KO", "Formato de ID inválido");
+        //auditar() pone actor = REGISTRY: el id no es válido y no se guarda lo que haya enviado
+        auditar(id, req.ip, "ALTA", "KO", "Formato de ID inválido");
         return res.status(400).json({ error: "ID inválido. Formato esperado: WS-XX (ej. WS-01)" });
     }
     if (typeof ubicacion !== "string" || !ubicacion.trim() || ubicacion.includes("#")) {
@@ -434,13 +453,38 @@ appRegistry.delete("/estaciones/:id", (req, res) => {
 });
 
 /**
+ * Cualquier ruta que no sea de las anteriores: 404 en JSON.
+ * Sin esto, Express responde con una página HTML, y el Monitor siempre espera JSON.
+ * Solo llegan aquí peticiones con la API Key correcta (verificarBearer va antes).
+ */
+appRegistry.use((req, res) => {
+    res.status(404).json({ error: "Ruta no encontrada: " + req.method + " " + req.path });
+});
+
+/**
+ * Último manejador de errores (Express lo reconoce por tener 4 parámetros).
+ * Cualquier excepción no prevista acaba aquí y se responde en JSON sin enseñar el detalle
+ * interno al cliente (el detalle se queda en el log del servidor).
+ * Si el error ya trae un código 4xx (p. ej. 413 del parser de JSON: cuerpo demasiado grande),
+ * se respeta, porque es culpa de la petición; cualquier otro es un 500.
+ */
+appRegistry.use((err, req, res, next) => {
+    const estado = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+    console.error(`ERR ${estado} en ${req.method} ${req.originalUrl}:`, err.message);
+    res.status(estado).json({ error: estado === 500 ? "Error interno del servidor" : "Petición no válida" });
+});
+
+/**
  * Configuración TLS cargada desde los ficheros montados por volumen.
+ * `minVersion: "TLSv1.3"`: igual que el socket de la Central, solo la versión moderna de TLS
+ * (el HttpClient de Java del Monitor la soporta).
  *
  * @type {import("https").ServerOptions}
  */
 const opcionesHTTPS = {
     key: fs.readFileSync(TLS_KEY),
-    cert: fs.readFileSync(TLS_CERT)
+    cert: fs.readFileSync(TLS_CERT),
+    minVersion: "TLSv1.3"
 };
 
 /**

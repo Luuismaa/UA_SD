@@ -18,3 +18,7 @@ WM_Registry/certs
 certs/
 *.p12
 *.jks
+*.pem
+#Ficheros auxiliares de SQLite en modo WAL (se crean junto a central.db)
+*.db-wal
+*.db-shm

@@ -41,7 +41,7 @@ public class WM_Central extends JFrame {
 			setLayout(new BorderLayout(10, 10));
 
 			// Tabla de Estaciones de Riego
-			String[] columnas = {"ID", "Ubicación", "Estado", "Caudal (L/min)", "Volumen (L)", "Operario"};
+			String[] columnas = {"ID", "Ubicación", "Estado", "Caudal (L/min)", "Volumen (L)", "Operario", "Fuera de servicio por"};
 			modeloTabla = new DefaultTableModel(columnas, 0) {
 				@Override
 				public boolean isCellEditable(int row, int column) { return false; }
@@ -54,17 +54,20 @@ public class WM_Central extends JFrame {
 			add(scrollTabla, BorderLayout.CENTER);
 
 			//Panel lateral de operaciones
-			JPanel panelBotones = new JPanel(new GridLayout(3,1,10,10));
+			JPanel panelBotones = new JPanel(new GridLayout(4,1,10,10));
 			panelBotones.setBorder(BorderFactory.createTitledBorder("Acciones"));
 			JButton btnIniciar = new JButton("Iniciar Riego");
 			JButton btnBloquear = new JButton("Bloquear WS");
 			JButton btnActivar = new JButton("Activar WS");
+			JButton btnRevocar = new JButton("Revocar claves");
 			btnIniciar.addActionListener(e -> accionarIniciarRiego());
+			btnRevocar.addActionListener(e -> accionarRevocar());
         	btnBloquear.addActionListener(e -> accionarCambioBloqueo(true));
         	btnActivar.addActionListener(e -> accionarCambioBloqueo(false));
 			panelBotones.add(btnIniciar);
        	 	panelBotones.add(btnBloquear);
        		panelBotones.add(btnActivar);
+			panelBotones.add(btnRevocar);
 			JPanel panelDerecho = new JPanel(new BorderLayout());
 			panelDerecho.add(panelBotones, BorderLayout.NORTH);
 			add(panelDerecho, BorderLayout.EAST);
@@ -116,7 +119,8 @@ public class WM_Central extends JFrame {
 					est.getEstado(),
 					String.format(Locale.ROOT, "%.1f", est.getCaudal()),
 					String.format(Locale.ROOT, "%.1f", est.getVolumen()),
-					operario
+					operario,
+					causas(est)
 				});
 				if(est.getId().equals(idSel)){
 					nuevaSel = modeloTabla.getRowCount()-1;
@@ -171,9 +175,41 @@ public class WM_Central extends JFrame {
 			}
 			else{
 				log("[CENTRAL] Aplicando activación a " + id);
-            	central.activar(id);
+				RegistroEstaciones.ResultadoAccion r = central.activar(id);
+				if(!r.ok()){
+					//Solo quita el bloqueo manual: si le queda otra causa, se le explica al usuario
+					JOptionPane.showMessageDialog(this, r.mensaje(), "Activar", JOptionPane.INFORMATION_MESSAGE);
+				}
 			}
 			actualizarTabla();
+		}
+
+		/**
+		 * Revoca las claves de la WS seleccionada (diseño §12), tras pedir confirmación.
+		 */
+		private void accionarRevocar(){
+			String id = obtenerIdSeleccionado();
+			if (id == null) return;
+			int respuesta = JOptionPane.showConfirmDialog(this,
+					"¿Revocar las claves de " + id + "?\nQuedará fuera de servicio hasta que su operario haga REAUTH desde el menú del Monitor.",
+					"Revocar claves", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+			if(respuesta != JOptionPane.YES_OPTION) return;
+			RegistroEstaciones.ResultadoAccion r = central.revocar(id);
+			JOptionPane.showMessageDialog(this, r.mensaje(), "Revocar claves",
+					r.ok() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
+			actualizarTabla();
+		}
+
+		/**
+		 * "bloqueada desde la Central, claves revocadas", o "-" si no tiene ninguna causa.
+		 */
+		private String causas(Estacion est){
+			if(est.getCausas().isEmpty()) return "-";
+			java.util.List<String> textos = new java.util.ArrayList<>();
+			for(Estacion.Causa causa : est.getCausas()){
+				textos.add(causa.getDescripcion());
+			}
+			return String.join(", ", textos);
 		}
 
 		//Renderizado de celdas

@@ -36,7 +36,7 @@ keytool -exportcert -alias wm-central -rfc \
         -file "$SALIDA/central.crt"
 
 # 3) Meter ese certificado en el truststore de las WS (-noprompt: sin preguntar "¿confiar?")
-#    Más adelante se añade aquí también el certificado del Registry con otro -importcert.
+#    El certificado del Registry se añade después con scripts/generar_cert_registry.sh.
 keytool -importcert -noprompt -alias wm-central -file "$SALIDA/central.crt" \
         -storetype PKCS12 -keystore "$SALIDA/ws-truststore.p12" -storepass:env TS_PASS
 

@@ -25,6 +25,8 @@ public class CentralCore {
     private static final int REINTENTO_KAFKA_S = 5;
     //Cada cuánto se reenvía el estado de todas las estaciones a los FO (protocolo: cada 5 s)
     private static final int ESTADO_GLOBAL_S = 5;
+    //Cada cuánto se miran en la BD las altas y bajas que ha hecho el Registry
+    private static final int SINCRONIZAR_S = 2;
 
     private final int puertoEscucha;
     private final String broker;
@@ -35,6 +37,8 @@ public class CentralCore {
     private final SSLContext contextoTLS;
 
     private final BaseDatos bd;
+    //Registro de auditoría: lo comparten el registro de estaciones, los Monitors y Kafka
+    private final Auditoria auditoria;
     private final RegistroEstaciones registro;
     //null hasta que Kafka está disponible (la Central atiende sockets aunque Kafka no esté)
     private volatile KafkaCentralManager kafkaManager;
@@ -53,7 +57,8 @@ public class CentralCore {
         this.puertoWeb = puertoWeb;
         this.contextoTLS = contextoTLS;
         this.bd = new BaseDatos(rutaDB);
-        this.registro = new RegistroEstaciones(bd);
+        this.auditoria = new Auditoria(bd);
+        this.registro = new RegistroEstaciones(bd, auditoria);
     }
 
     /**
@@ -63,12 +68,16 @@ public class CentralCore {
      */
     public void arrancar() throws SQLException {
         bd.inicializar();
-        for (BaseDatos.DatosEstacion datos : bd.cargarEstaciones()) {
-            registro.registrar(datos.id(), datos.ubicacion(), datos.fueraServicio());
-        }
-        for (Estacion est : registro.getEstaciones()) {
-            log("Estación registrada: " + est);
-        }
+        //Un reinicio de la Central queda en la auditoría: sirve para explicar huecos (p. ej. durante
+        //una prueba de resiliencia) y para detectar reinicios que nadie ha pedido
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ARRANQUE, Auditoria.Resultado.INFO,
+                "WM_Central arrancada: sockets en " + puertoEscucha + (contextoTLS != null ? " con TLS" : " SIN TLS")
+                + ", Kafka en " + broker);
+        //Primera carga aquí mismo: si falla, la Central no arranca (lanza SQLException)
+        registro.sincronizar(bd.cargarEstacionesRegistradas());
+        log(registro.getEstaciones().size() + " estaciones registradas en la BD");
+        //Después, cada SINCRONIZAR_S segundos, para ver las altas y bajas que haga el Registry
+        planificador.scheduleWithFixedDelay(this::sincronizarEstaciones, SINCRONIZAR_S, SINCRONIZAR_S, TimeUnit.SECONDS);
         planificador.execute(this::inicializarKafka);
         //Hilo propio: el bucle de accept no termina nunca y no debe ocupar un hilo del planificador
         new Thread(this::iniciarSockets, "servidor-sockets").start();
@@ -81,6 +90,20 @@ public class CentralCore {
     }
 
     /**
+     * Lee de la BD las estaciones registradas y actualiza el registro en memoria.
+     * Captura cualquier excepción: en un ScheduledExecutorService, una excepción que se escape
+     * cancela todas las ejecuciones siguientes sin avisar. Si la BD falla un momento (p. ej.
+     * bloqueada más de 3 s), se registra y se vuelve a intentar en la siguiente vuelta.
+     */
+    private void sincronizarEstaciones() {
+        try {
+            registro.sincronizar(bd.cargarEstacionesRegistradas());
+        } catch (Exception e) {
+            log("[BD] No se han podido leer las estaciones registradas: " + e.getMessage());
+        }
+    }
+
+    /**
      * Un intento de conectar con Kafka y crear los topics. Si falla, no espera: programa el
      * siguiente intento en el planificador y termina.
      */
@@ -89,7 +112,7 @@ public class CentralCore {
         try {
             IKafkaAdmin kafkaAdmin = new KafkaAdmin();
             kafkaAdmin.crearTopicsSiNoExisten(broker, Topics.TODOS);
-            KafkaCentralManager k = new KafkaCentralManager(broker, registro, bd);
+            KafkaCentralManager k = new KafkaCentralManager(broker, registro, bd, auditoria);
             registro.setKafkaManager(k);
             k.iniciarEscucha();
             kafkaManager = k;
@@ -109,7 +132,7 @@ public class CentralCore {
 
     private void iniciarSockets() {
         //Con contextoTLS, los Monitors se conectan por TLS (autenticación del servidor y canal cifrado)
-        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro), contextoTLS);
+        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro, bd, auditoria), contextoTLS);
         try {
             servidor.startServer(puertoEscucha);
         } catch (IOException e) {
@@ -120,8 +143,9 @@ public class CentralCore {
 
     /**
      * Riego ordenado desde la Central (punto 11): SOLICITUD#CENTRAL#idWS#duracion.
-     * Pasa por la misma validación que la petición de un operario.
-     * @return false si Kafka todavía no está disponible
+     * Pasa por la misma validación que la petición de un operario, pero ya no viaja por Kafka
+     * (en claro cualquiera podría imitarla): va directa al gestor Kafka (solicitarDesdeCentral).
+     * @return false si Kafka todavía no está disponible (sin Kafka no se puede ordenar a la WS)
      */
     public boolean solicitarRiego(String idWS, int duracionS) {
         KafkaCentralManager k = kafkaManager;
@@ -129,7 +153,7 @@ public class CentralCore {
             return false;
         }
         log("Riego solicitado desde la Central en " + idWS + " (" + duracionS + " s)");
-        k.publicarEvento(Topics.SOLICITAR_RIEGO, idWS, "SOLICITUD#CENTRAL#" + idWS + "#" + duracionS);
+        k.solicitarDesdeCentral(idWS, duracionS);
         return true;
     }
 
@@ -138,9 +162,20 @@ public class CentralCore {
         registro.bloquear(idWS);
     }
 
-    public void activar(String idWS) {
+    /**
+     * Quita el bloqueo manual. Si le queda otra causa (clima, revocación), sigue fuera de servicio.
+     */
+    public RegistroEstaciones.ResultadoAccion activar(String idWS) {
         log("Activación de " + idWS + " ordenada desde la Central");
-        registro.activar(idWS);
+        return registro.activar(idWS);
+    }
+
+    /**
+     * Revoca las claves de una WS (diseño §12). Para volver necesita REAUTH desde su menú.
+     */
+    public RegistroEstaciones.ResultadoAccion revocar(String idWS) {
+        log("Revocación de las claves de " + idWS + " ordenada desde la Central");
+        return registro.revocar(idWS);
     }
 
     public RegistroEstaciones getRegistro() {
