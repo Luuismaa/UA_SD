@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const express = require("express");
 const Database = require("better-sqlite3");
 
-//CONFIGURACIONES
+// CONFIGURACIONES
 const PUERTO = Number(process.env.PUERTO) || 8443;
 const RUTA_DB = process.env.RUTA_DB || "/data/central.db";
 const REGISTRY_API_KEY = process.env.REGISTRY_API_KEY;
@@ -24,51 +24,83 @@ if (!fs.existsSync(TLS_KEY) || !fs.existsSync(TLS_CERT)) {
 }
 
 /**
-- Conexión a la base de datos SQLite compartida en modo WAL.
-- @type {import("better-sqlite3").Database}
+ * Comprueba al arrancar que la base de datos compartida ya tiene creadas
+ * las tablas y columnas antes de aceptar peticiones.
+ *
+ * @param {import("better-sqlite3").Database} conexion - Instancia abierta de SQLite.
+ */
+function validarEsquemaBD(conexion) {
+    const tablas = conexion
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('estacion', 'auditoria')")
+        .all()
+        .map((t) => t.name);
+
+    if (!tablas.includes("estacion") || !tablas.includes("auditoria")) {
+        throw new Error(
+            "Faltan tablas obligatorias ('estacion' y/o 'auditoria'). " +
+            "WM_Central debe migrar/crear la BD antes de arrancar WM_Registry."
+        );
+    }
+
+    const colsEstacion = conexion.prepare("PRAGMA table_info(estacion)").all().map((c) => c.name);
+    const requeridasEstacion = [
+        "id",
+        "ubicacion",
+        "fuera_servicio",
+        "registrada",
+        "fecha_alta",
+        "token_hash",
+        "token_expira",
+        "clave_aes",
+        "revocada"
+    ];
+    const faltantesEstacion = requeridasEstacion.filter((c) => !colsEstacion.includes(c));
+    if (faltantesEstacion.length > 0) {
+        throw new Error(
+            `La tabla 'estacion' no tiene el esquema del §3 (faltan: ${faltantesEstacion.join(", ")})`
+        );
+    }
+
+    const colsAuditoria = conexion.prepare("PRAGMA table_info(auditoria)").all().map((c) => c.name);
+    const requeridasAuditoria = ["id", "fecha", "actor", "ip", "accion", "resultado", "descripcion"];
+    const faltantesAuditoria = requeridasAuditoria.filter((c) => !colsAuditoria.includes(c));
+    if (faltantesAuditoria.length > 0) {
+        throw new Error(
+            `La tabla 'auditoria' no tiene el esquema del §3 (faltan: ${faltantesAuditoria.join(", ")})`
+        );
+    }
+}
+
+/**
+ * Conexión a la base de datos SQLite compartida en modo WAL.
+ * Exige que el fichero exista previamente para no crear una BD vacía sin esquema.
+ *
+ * @type {import("better-sqlite3").Database}
  */
 let db;
 try {
-    db = new Database(RUTA_DB);
+    db = new Database(RUTA_DB, { fileMustExist: true });
     db.pragma("journal_mode = WAL");
     db.pragma("busy_timeout = 3000");
+    validarEsquemaBD(db);
 } catch (error) {
-    console.error("ERR: No se pudo abrir la base de datos SQLite en " + RUTA_DB + ":" + error.message);
+    console.error("ERR: Base de datos SQLite inválida o ausente en " + RUTA_DB + ": " + error.message);
     process.exit(1);
 }
 
 /**
-- Instancia principal de la aplicación
- */
-const appRegistry = express();
-// Para poder procesar los parámetros como JSON
-appRegistry.use(express.json());
-//Si el JSON está mal formado
-appRegistry.use((err, req, res, next) => {
-    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
-        return res.status(400).json({ error: "Cuerpo JSON mal formado" });
-    }
-    return next(err);
-});
-
-/**
-- Devuelve la fecha en formato ISO-8601 con desplazamiento horario local
-- (ej. 2026-12-12T10:31:07+01:00).
+ * Devuelve la fecha en formato ISO-8601 con desplazamiento horario local
+ * (ej. 2026-12-12T10:31:07+01:00).
  *
-- @param {Date} [fecha=new Date()] - Fecha a formatear.
-- @returns {string} Fecha formateada en ISO-8601 con zona horaria.
+ * @param {Date} [fecha=new Date()] - Fecha a formatear.
+ * @returns {string} Fecha formateada en ISO-8601 con zona horaria.
  */
 function fechaIsoConZona(fecha = new Date()) {
     function pad(n) {
         return String(n).padStart(2, "0");
     }
     const offsetMin = -fecha.getTimezoneOffset();
-    let signo = "";
-    if (offsetMin >= 0) {
-        signo = "+";
-    } else {
-        signo = "-";
-    }
+    const signo = offsetMin >= 0 ? "+" : "-";
     const absMin = Math.abs(offsetMin);
     return `${fecha.getFullYear()}-${pad(fecha.getMonth() + 1)}-${pad(fecha.getDate())}` +
         `T${pad(fecha.getHours())}:${pad(fecha.getMinutes())}:${pad(fecha.getSeconds())}` +
@@ -76,11 +108,11 @@ function fechaIsoConZona(fecha = new Date()) {
 }
 
 /**
-- Comparación en tiempo cte para evitar ataques de temporización.
+ * Comparación en tiempo constante para evitar ataques de temporización.
  *
-- @param {string} a - Primera cadena a comparar.
-- @param {string} b - Segunda cadena a comparar.
-- @returns {boolean} `true` si ambas cadenas coinciden exactamente; `false` en caso contrario.
+ * @param {string} a - Primera cadena a comparar.
+ * @param {string} b - Segunda cadena a comparar.
+ * @returns {boolean} `true` si ambas cadenas coinciden exactamente; `false` en caso contrario.
  */
 function compararSeguro(a, b) {
     if (typeof a !== "string" || typeof b !== "string") {
@@ -95,71 +127,60 @@ function compararSeguro(a, b) {
 }
 
 /**
-- Calcula el hash SHA-256 de un texto en formato hexadecimal.
+ * Calcula el hash SHA-256 de un texto en formato hexadecimal.
  *
-- @param {string} texto - Cadena de entrada.
-- @returns {string} Hash SHA-256 en hexadecimal.
+ * @param {string} texto - Cadena de entrada.
+ * @returns {string} Hash SHA-256 en hexadecimal.
  */
 function sha256Hex(texto) {
     return crypto.createHash("sha256").update(texto).digest("hex");
 }
 
 /**
-- Genera un token aleatorio seguro, calcula su hash SHA-256 y fija su fecha de expiración.
+ * Genera un token aleatorio seguro, calcula su hash SHA-256 y fija su fecha de expiración.
  *
-- @returns {CredencialesGeneradas} Objeto con el token, su hash y los datos de vigencia.
+ * @returns {{token: string, tokenHash: string, actualizadoEn: string, expiraEn: string}}
+ *          Objeto con el token en claro, su hash y las marcas de vigencia.
  */
 function generarCredenciales() {
-    //Genera 32 bytes aleatorios y los pasa a hexadecimal
     const token = crypto.randomBytes(32).toString("hex");
-    //Calcula el hash SHA-256 del token para guardarlo en vez de guardar el token en claro
     const tokenHash = sha256Hex(token);
     const ahora = new Date();
     const expira = new Date(ahora.getTime() + TOKEN_TTL_MS);
-    //Devuelve un objeto con el token, el hash y las fechas de creación y expiración
     return {
-        //token generado
         token,
-        //hash 256-almacenado 
         tokenHash,
-        //fecha/hora actual
         actualizadoEn: fechaIsoConZona(ahora),
-        //fecha/hora de caducidad
         expiraEn: fechaIsoConZona(expira)
     };
 }
 
 /**
-- Construye la vista pública de una estación omitiendo campos sensibles como `tokenHash`.
+ * Construye la vista pública de una estación omitiendo campos sensibles como `token_hash` o `clave_aes`.
  *
-- @param {EstacionRegistro} fila - Ficha interna de la estación.
-- @returns {VistaPublicaEstacion} Datos públicos y estado de vigencia del token.
+ * @param {Object} fila - Fila leída de la tabla `estacion`.
+ * @returns {{id: string, ubicacion: string, creadoEn: string, expiraEn: string, tokenVigente: boolean}}
+ *          Datos públicos y estado de vigencia del token.
  */
 function vistaPublica(fila) {
     const expiraMs = fila.token_expira ? Date.parse(fila.token_expira) : 0;
-    //Versión segura de la estación para respuestas de consulta
     return {
-        //Identificador de la estación
         id: fila.id,
-        //Ubicacion registrada
         ubicacion: fila.ubicacion,
-        //Fecha de alta
         creadoEn: fila.fecha_alta,
-        //Fecha de expiración del token
         expiraEn: fila.token_expira,
-        //Boolean que indica si el token sigue vigente
         tokenVigente: Number.isFinite(expiraMs) && Date.now() < expiraMs
     };
 }
 
 /**
-- Registra un evento en la tabla auditoría sin tumbar el proceso si falla la BD.
+ * Registra un evento en la tabla `auditoria` sin tumbar el proceso si falla la BD.
  *
-- @param {string} actor - Entidad que origina la acción (ej. `WS-03` o `REGISTRY`).
-- @param {string|null} ip - Dirección IP del cliente.
-- @param {string} accion - Tipo de evento (`ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `ERROR`).
-- @param {string} resultado - Resultado de la operación (`OK`, `KO`, `INFO`, `ERROR`).
-- @param {string} descripcion - Detalle del evento sin incluir tokens ni claves.
+ * @param {string} actor - Entidad que origina la acción (ej. `WS-03` o `REGISTRY`).
+ * @param {string|null} ip - Dirección IP del cliente.
+ * @param {string} accion - Tipo de evento (`ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `ERROR`).
+ * @param {string} resultado - Resultado de la operación (`OK`, `KO`, `INFO`, `ERROR`).
+ * @param {string} descripcion - Detalle del evento sin incluir tokens ni claves.
  */
 function auditar(actor, ip, accion, resultado, descripcion) {
     try {
@@ -167,16 +188,17 @@ function auditar(actor, ip, accion, resultado, descripcion) {
             "INSERT INTO auditoria (fecha, actor, ip, accion, resultado, descripcion) VALUES (?, ?, ?, ?, ?, ?)"
         ).run(fechaIsoConZona(), actor || "REGISTRY", ip || null, accion, resultado, descripcion);
     } catch (error) {
-        console.error("ERR escribiendo en auditoria: ", error.message);
+        console.error("ERR escribiendo en auditoria:", error.message);
     }
 }
 
 /**
-- Middleware de autenticación Bearer obligatorio para todas las rutas.
+ * Middleware de autenticación Bearer obligatorio para todas las rutas.
+ * Se ejecuta antes de parsear el cuerpo JSON para descartar peticiones no autorizadas.
  *
-- @param {import("express").Request} req - Petición HTTP entrante.
-- @param {import("express").Response} res - Respuesta HTTP saliente (`401` si no está autorizado).
-- @param {import("express").NextFunction} next - Siguiente middleware o ruta si la clave coincide.
+ * @param {import("express").Request} req - Petición HTTP entrante.
+ * @param {import("express").Response} res - Respuesta HTTP saliente (`401` si no está autorizado).
+ * @param {import("express").NextFunction} next - Siguiente middleware o ruta si la clave coincide.
  */
 function verificarBearer(req, res, next) {
     const cabecera = req.header("authorization") || "";
@@ -193,29 +215,43 @@ function verificarBearer(req, res, next) {
     return next();
 }
 
+/**
+ * Instancia principal de la aplicación Express.
+ */
+const appRegistry = express();
+
+// 1. Autenticación Bearer antes de parsear cuerpos JSON
 appRegistry.use(verificarBearer);
 
+// 2. Parseo de JSON y control de cuerpos mal formados
+appRegistry.use(express.json());
+appRegistry.use((err, req, res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+        return res.status(400).json({ error: "Cuerpo JSON mal formado" });
+    }
+    return next(err);
+});
+
 /**
-- Ruta de comprobación inicial del servicio.
-- @name GET /
-- @function
-- @param {import("express").Request} request - Petición HTTP entrante.
-- @param {import("express").Response} response - Respuesta HTTP saliente.
+ * Ruta de comprobación inicial del servicio.
+ *
+ * @name GET /
+ * @function
+ * @param {import("express").Request} request - Petición HTTP entrante.
+ * @param {import("express").Response} response - Respuesta HTTP saliente.
  */
-//Registra una ruta get en la raíz
 appRegistry.get("/", (request, response) => {
-    //Responde con un json confirmando que el servicio está activo
     response.json({ message: "WM_Registry - API REST sobre HTTPS operativa" });
 });
 
 /**
-- Consulta y devuelve el listado de todas las estaciones registradas, ordenadas por ID.
-- @name GET /estaciones
-- @function
-- @param {import("express").Request} request - Petición HTTP entrante.
-- @param {import("express").Response} response - Respuesta HTTP con el array de estaciones.
+ * Consulta y devuelve el listado de todas las estaciones registradas, ordenadas por ID.
+ *
+ * @name GET /estaciones
+ * @function
+ * @param {import("express").Request} req - Petición HTTP entrante.
+ * @param {import("express").Response} res - Respuesta HTTP con el array de estaciones.
  */
-// GET /estaciones
 appRegistry.get("/estaciones", (req, res) => {
     try {
         const filas = db.prepare(
@@ -230,13 +266,13 @@ appRegistry.get("/estaciones", (req, res) => {
 });
 
 /**
-- Consulta los datos de una estación concreta a partir de su identificador en la URL.
-- @name GET /estaciones/:id
-- @function
-- @param {import("express").Request} request - Petición con `params.id` (ID de estación).
-- @param {import("express").Response} response - Respuesta HTTP (`200` con la estación o `404` si no existe).
+ * Consulta los datos de una estación concreta a partir de su identificador en la URL.
+ *
+ * @name GET /estaciones/:id
+ * @function
+ * @param {import("express").Request} req - Petición con `params.id` (ID de estación).
+ * @param {import("express").Response} res - Respuesta HTTP (`200` con la estación o `404` si no existe).
  */
-// GET /estaciones/:id
 appRegistry.get("/estaciones/:id", (req, res) => {
     const { id } = req.params;
     try {
@@ -256,13 +292,15 @@ appRegistry.get("/estaciones/:id", (req, res) => {
 });
 
 /**
-- Registra una nueva estación (`id` y `ubicacion` en el body) y emite su token inicial.
-- @name POST /estaciones
-- @function
-- @param {import("express").Request} request - Petición con `{ id, ubicacion }` en `body`.
-- @param {import("express").Response} response - Respuesta HTTP (`201` con los datos y el token, `400` o `409` en error).
+ * Registra una nueva estación (`id` y `ubicacion` en el body) y emite su token inicial.
+ * Si la fila existía dada de baja (`registrada = 0`), la reactiva sin tocar `revocada`
+ * (bandera reservada exclusivamente a `WM_Central` mediante `REAUTH`).
+ *
+ * @name POST /estaciones
+ * @function
+ * @param {import("express").Request} req - Petición con `{ id, ubicacion }` en `body`.
+ * @param {import("express").Response} res - Respuesta HTTP (`201` con los datos y el token, `400` o `409` en error).
  */
-// POST /estaciones
 appRegistry.post("/estaciones", (req, res) => {
     const { id, ubicacion } = req.body || {};
     const actor = typeof id === "string" && id.trim() ? id.trim() : "REGISTRY";
@@ -283,11 +321,11 @@ appRegistry.post("/estaciones", (req, res) => {
         }
         const cred = generarCredenciales();
         if (existente) {
-            // Re-alta sobre fila existente (registrada = 0)
+            // Re-alta sobre fila existente (registrada = 0): NO modifica `revocada`
             db.prepare(
                 `UPDATE estacion
                  SET ubicacion = ?, registrada = 1, fecha_alta = ?, token_hash = ?,
-                     token_expira = ?, clave_aes = NULL, revocada = 0
+                     token_expira = ?, clave_aes = NULL
                  WHERE id = ?`
             ).run(ubicacionLimpia, cred.actualizadoEn, cred.tokenHash, cred.expiraEn, id);
         } else {
@@ -315,13 +353,13 @@ appRegistry.post("/estaciones", (req, res) => {
 });
 
 /**
-- Renueva el token de una estación existente y actualiza su fecha de expiración.
-- @name PUT /estaciones/:id/token
-- @function
-- @param {import("express").Request} request - Petición con `params.id` de la estación.
-- @param {import("express").Response} response - Respuesta HTTP (`200` con el nuevo token o `404` si no existe).
+ * Renueva el token de una estación existente verificando `tokenActual` (válido aunque haya caducado).
+ *
+ * @name PUT /estaciones/:id/token
+ * @function
+ * @param {import("express").Request} req - Petición con `params.id` y `{ tokenActual }` en `body`.
+ * @param {import("express").Response} res - Respuesta HTTP (`200` con el nuevo token, `401` o `404`).
  */
-// PUT /estaciones/:id/token
 appRegistry.put("/estaciones/:id/token", (req, res) => {
     const { id } = req.params;
     const { tokenActual } = req.body || {};
@@ -337,7 +375,6 @@ appRegistry.put("/estaciones/:id/token", (req, res) => {
             auditar(id, req.ip, "RENOVAR_TOKEN", "KO", "tokenActual ausente");
             return res.status(401).json({ error: "tokenActual inválido o ausente" });
         }
-        // Válido aunque haya caducado, siempre que el hash SHA-256 coincida
         const hashRecibido = sha256Hex(tokenActual);
         if (!compararSeguro(hashRecibido, fila.token_hash)) {
             auditar(id, req.ip, "RENOVAR_TOKEN", "KO", "tokenActual no coincide");
@@ -365,13 +402,17 @@ appRegistry.put("/estaciones/:id/token", (req, res) => {
 });
 
 /**
-- Da de baja (elimina) una estación registrada a partir de su identificador.
-- @name DELETE /estaciones/:id
-- @function
-- @param {import("express").Request} request - Petición con `params.id` de la estación.
-- @param {import("express").Response} response - Respuesta HTTP (`200` al dar de baja o `404` si no existe).
+ * Da de baja lógica una estación registrada (`registrada = 0`, limpiando token y clave AES)
+ * para conservar la integridad referencial con la tabla `riego`.
+ *
+ * Al autenticar únicamente con la clave compartida `REGISTRY_API_KEY`, 
+ * cualquier Monitor autenticado puede dar de baja a otra estación.
+ *
+ * @name DELETE /estaciones/:id
+ * @function
+ * @param {import("express").Request} req - Petición con `params.id` de la estación.
+ * @param {import("express").Response} res - Respuesta HTTP (`200` al dar de baja o `404` si no existe).
  */
-// DELETE /estaciones/:id (baja lógica: conserva la fila para mantener integridad referencial con riego)
 appRegistry.delete("/estaciones/:id", (req, res) => {
     const { id } = req.params;
     try {
@@ -393,26 +434,26 @@ appRegistry.delete("/estaciones/:id", (req, res) => {
 });
 
 /**
-- Crea el objeto de configuración TLS
-- @type {import("https").ServerOptions}
+ * Configuración TLS cargada desde los ficheros montados por volumen.
+ *
+ * @type {import("https").ServerOptions}
  */
 const opcionesHTTPS = {
-    //Lee el contenido de key.pem.
     key: fs.readFileSync(TLS_KEY),
-    //Lee el contenido de cert.pem.
     cert: fs.readFileSync(TLS_CERT)
 };
 
 /**
-- Servidor HTTPS activo de WM_Registry.
-- @type {import("https").Server}
+ * Servidor HTTPS activo de WM_Registry.
+ *
+ * @type {import("https").Server}
  */
 const servidor = https.createServer(opcionesHTTPS, appRegistry).listen(PUERTO, () => {
     console.log(`WM_Registry (HTTPS) escuchando en puerto ${PUERTO} usando BD ${RUTA_DB}`);
 });
 
 /**
-- Cierra el servidor HTTPS y la conexión SQLite de forma ordenada al detener el proceso.
+ * Cierra el servidor HTTPS y la conexión SQLite de forma ordenada al detener el proceso.
  */
 function cerrarLimpiamente() {
     servidor.close(() => {
