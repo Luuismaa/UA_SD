@@ -1,6 +1,12 @@
-FROM eclipse-temurin:21-jre-alpine
+FROM maven:3.9-eclipse-temurin-17 AS builder
+
+WORKDIR /build
+COPY . .
+RUN mvn -B -DskipTests -pl WM_W -am package
+
+FROM eclipse-temurin:17-jre-alpine
 
 WORKDIR /app
-COPY target/WM_W-1.0.jar app.jar
+COPY --from=builder /build/WM_W/target/WM_W.jar app.jar
 
 ENTRYPOINT ["java", "-jar", "app.jar"]
