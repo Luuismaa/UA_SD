@@ -1,13 +1,24 @@
 services:
   monitor:
     image: luuiss/wm-ws:latest
-    #<puerto Engine> <IP:puerto Central> <ID> <ubicación>
+    stdin_open: true
+    tty: true
+    environment:
+      REGISTRY_URL: ${REGISTRY_URL:-https://184.194.154.93:8443}
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY}
+      TRUSTSTORE_PATH: ${TRUSTSTORE_PATH:-/certs/ws-truststore.p12}
+      TRUSTSTORE_PASSWORD: ${TRUSTSTORE_PASSWORD}
+      DIR_TOKEN: ${DIR_TOKEN:-/data/tokens}
+    volumes:
+      - ./tokens:/data/tokens
+      - ./certs:/certs:ro
+    # <puerto Engine> <IP:puerto Central> <ID> <ubicación>
     command: ["java", "-jar", "monitor.jar", "6000", "${CENTRAL_IP:-184.194.154.93}:5050", "${ID_WS:-WS-01}", "${UBICACION:-ZONA_A}"]
 
   engine:
     image: luuiss/wm-ws:latest
     depends_on:
       - monitor
-    stdin_open: true 
-    tty: true        
+    stdin_open: true
+    tty: true
     command: ["java", "-jar", "engine.jar", "${KAFKA_IP:-18.211.92.44:9092}", "monitor:6000"]
