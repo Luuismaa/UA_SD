@@ -36,6 +36,12 @@ public class RegistroEstaciones {
         }
     }
 
+    /**
+     * Lo que devuelven las acciones del panel que pueden no hacerse (revocar) o hacerse a medias
+     * (activar una WS que sigue fuera de servicio por otra causa): el panel muestra el mensaje.
+     */
+    public record ResultadoAccion(boolean ok, String mensaje) { }
+
     private final Map<String, Estacion> estaciones = new ConcurrentHashMap<>();
 
     //Donde se guardan los cambios que deben sobrevivir a un reinicio (ubicación y bloqueo)
@@ -72,13 +78,13 @@ public class RegistroEstaciones {
             idsRegistrados.add(datos.id());
             Estacion est = estaciones.get(datos.id());
             if (est == null) {
-                est = new Estacion(datos.id(), datos.ubicacion(), datos.fueraServicio());
+                est = new Estacion(datos.id(), datos.ubicacion(), datos.fueraServicio(), datos.revocada());
                 //Su clave de la BD (D12), solo al crearla: tras un reinicio de la Central, el Engine
                 //puede estar regando y enviando por Kafka antes de que su Monitor vuelva a hacer AUTH.
                 //Después la clave solo la cambian conectar() (AUTH/REAUTH) y la revocación
                 est.setClaveAes(datos.claveAes());
                 estaciones.put(datos.id(), est);
-                log(datos.id(), "registrada (" + datos.ubicacion() + ")" + (datos.fueraServicio() ? ", bloqueada" : ""));
+                log(datos.id(), "registrada (" + datos.ubicacion() + ")" + (est.getCausas().isEmpty() ? "" : ", fuera de servicio: " + est.getCausas()));
             } else if (!est.isConectada() && !est.getUbicacion().equals(datos.ubicacion())) {
                 log(datos.id(), "ubicación actualizada: '" + est.getUbicacion() + "' -> '" + datos.ubicacion() + "'");
                 est.setUbicacion(datos.ubicacion());
@@ -134,7 +140,7 @@ public class RegistroEstaciones {
         //1) Alta reciente que sincronizar() todavía no ha visto
         Estacion est = estaciones.get(id);
         if (est == null) {
-            est = new Estacion(id, cred.ubicacion(), cred.fueraServicio());
+            est = new Estacion(id, cred.ubicacion(), cred.fueraServicio(), cred.revocada());
             estaciones.put(id, est);
             log(id, "registrada (" + cred.ubicacion() + "), cargada al autenticarse");
         }
@@ -159,6 +165,8 @@ public class RegistroEstaciones {
         }
 
         //4) Conectada. La ubicación es la del Registry (ya no viene en el AUTH).
+        //Si venía de una revocación (REAUTH), sigue con la causa REVOCADA, y por tanto FUERA_SERVICIO,
+        //hasta que su Engine confirme que tiene la clave nueva (claveConfirmada, con el CLAVE_OK).
         //La IP va antes del cambio de estado (así el CAMBIO_ESTADO sale con ella en la auditoría)
         //y el AUTH OK se audita antes que el cambio de estado, que es lo que lo provoca
         est.setUbicacion(cred.ubicacion());
@@ -225,8 +233,8 @@ public class RegistroEstaciones {
     }
 
     /**
-     * La Central bloquea la estación: queda FUERA_SERVICIO (también tras reiniciar la Central).
-     * Si estaba regando, el Engine para y publica FIN con motivo BLOQUEO.
+     * La Central bloquea la estación (causa MANUAL): queda FUERA_SERVICIO (también tras reiniciar
+     * la Central). Si estaba regando, el Engine para y publica FIN con motivo BLOQUEO.
      * Si está desconectada, se guarda el bloqueo y se aplicará cuando se conecte.
      * Si tiene una fuga, sigue en FUGA y pasará a FUERA_SERVICIO al resolverse.
      */
@@ -235,7 +243,7 @@ public class RegistroEstaciones {
         if (est == null) {
             return;
         }
-        est.setBloqueada(true);
+        est.cambiarCausa(Estacion.Causa.MANUAL, true);
         bd.guardarBloqueo(id, true);
         //Lo ordena la Central (panel o ventana): el actor es la Central y la WS va en la descripción
         auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.BLOQUEO, Auditoria.Resultado.OK,
@@ -253,17 +261,26 @@ public class RegistroEstaciones {
     }
 
     /**
-     * La Central reactiva una estación bloqueada.
+     * La Central reactiva una estación bloqueada. Solo quita la causa MANUAL (D11): el botón
+     * Activar no puede saltarse una alerta meteorológica ni una revocación. Si le queda otra causa,
+     * sigue FUERA_SERVICIO y NO se envía ACTIVAR (el Engine tiene que seguir parado).
+     * @return si ha quedado disponible o por qué sigue fuera de servicio
      */
-    public synchronized void activar(String id) {
+    public synchronized ResultadoAccion activar(String id) {
         Estacion est = estaciones.get(id);
         if (est == null) {
-            return;
+            return new ResultadoAccion(false, "Estación desconocida: " + id);
         }
-        est.setBloqueada(false);
+        est.cambiarCausa(Estacion.Causa.MANUAL, false);
         bd.guardarBloqueo(id, false);
         auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ACTIVACION, Auditoria.Resultado.OK,
-                id + " activada desde la Central (estado: " + est.getEstado() + ")");
+                id + " activada desde la Central (estado: " + est.getEstado()
+                + (est.getCausas().isEmpty() ? ")" : ", sigue fuera de servicio por " + est.getCausas() + ")"));
+        if (!est.getCausas().isEmpty()) {
+            String motivo = describirCausas(est);
+            log(id, "bloqueo manual quitado, pero sigue fuera de servicio: " + motivo);
+            return new ResultadoAccion(false, id + " sigue fuera de servicio: " + motivo);
+        }
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
             //Protocolo: ACTIVAR#<idWS>, cifrado con la clave de la WS
@@ -273,6 +290,102 @@ public class RegistroEstaciones {
             cambiarEstado(est, EstadoWS.DISPONIBLE);
         } else {
             log(id, "activada");
+        }
+        return new ResultadoAccion(true, id + " activada");
+    }
+
+    /**
+     * Revoca las claves de una WS desde el panel (diseño §12). La idea: a partir de este momento,
+     * nada cifrado con su clave sirve, y para volver hace falta que el operario de la WS haga
+     * REAUTH desde el menú (un AUTH automático no basta).
+     *
+     * Orden de los pasos:
+     *  1. BD (clave_aes = NULL, revocada = 1). Va lo primero: si la BD falla, no se hace nada y se
+     *     avisa (no queda una WS medio revocada, echada pero con la clave aún válida en la BD).
+     *  2. Memoria: sin clave y con la causa REVOCADA. Desde aquí, sus mensajes por Kafka se ignoran
+     *     (SIN_CLAVE) y no se le pueden enviar órdenes.
+     *  3. BLOQUEAR por Kafka cifrado con la clave ANTIGUA: es la única que entiende su Engine. Si
+     *     estaba regando, corta el riego.
+     *  4. Si su Monitor está conectado: REVOCADA#id cifrado con la clave antigua y se cierra la
+     *     conexión. Su hilo sale por el finally y la marca DESCONECTADA (y, si estaba regando,
+     *     cierra el riego como en cualquier desconexión).
+     *
+     * El token NO se toca (D18): la WS puede volver con REAUTH aunque el Registry esté caído.
+     */
+    public synchronized ResultadoAccion revocar(String id) {
+        Estacion est = estaciones.get(id);
+        if (est == null) {
+            return new ResultadoAccion(false, "Estación desconocida: " + id);
+        }
+        if (est.isRevocada()) {
+            return new ResultadoAccion(false, id + " ya tiene las claves revocadas: espera un REAUTH desde su menú");
+        }
+        String claveAntigua = est.getClaveAes();
+        if (claveAntigua == null) {
+            return new ResultadoAccion(false, id + " no tiene claves que revocar (todavía no se ha autenticado)");
+        }
+
+        //1) BD
+        if (!bd.revocar(id)) {
+            auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.REVOCACION, Auditoria.Resultado.ERROR,
+                    "No se han podido revocar las claves de " + id + " en la BD: no se ha cambiado nada");
+            return new ResultadoAccion(false, "No se han podido revocar las claves de " + id + " (error de la BD)");
+        }
+
+        //2) Memoria
+        est.setClaveAes(null);
+        est.cambiarCausa(Estacion.Causa.REVOCADA, true);
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.REVOCACION, Auditoria.Resultado.OK,
+                "Claves de " + id + " revocadas desde la Central (estado: " + est.getEstado() + ")");
+        log(id, "claves revocadas");
+
+        //3) El Engine deja de regar (todavía entiende la clave antigua)
+        KafkaCentralManager k = kafkaManager;
+        boolean bloqueoEnviado = k != null && k.publicarOrden(id, "BLOQUEAR#" + id, claveAntigua);
+
+        //4) Fuera el Monitor
+        Sesion sesion = est.getSesion();
+        boolean monitorAvisado = false;
+        if (est.isConectada() && sesion != null) {
+            monitorAvisado = sesion.avisarYCerrar(Cifrado.cifrar("REVOCADA#" + id, claveAntigua), "claves revocadas");
+        }
+
+        return new ResultadoAccion(true, "Claves de " + id + " revocadas"
+                + (bloqueoEnviado ? "" : " (Kafka no disponible: no se ha podido enviar BLOQUEAR al Engine)")
+                + (monitorAvisado ? "; Monitor avisado y desconectado" : est.isConectada() ? "" : "; su Monitor no estaba conectado"));
+    }
+
+    /**
+     * El Monitor confirma que su Engine ya tiene la clave (CLAVE_OK). Llega cada vez que el Monitor
+     * se conecta y cada vez que la clave cambia (D15).
+     *
+     *  - Si venía de una revocación (ya ha hecho REAUTH), se le quita la causa REVOCADA. Hasta
+     *    ahora no se podía: el ACTIVAR no se puede enviar antes de que el Engine tenga la clave
+     *    nueva, porque no lo entendería.
+     *  - Se envía al Engine la orden que corresponde al estado que la Central tiene apuntado:
+     *    ACTIVAR si no le queda ninguna causa, BLOQUEAR si le queda alguna. Así el Engine siempre
+     *    acaba igual que la Central, aunque se haya reiniciado y no recuerde si estaba bloqueado,
+     *    o aunque la Central se haya reiniciado entre el REAUTH y el CLAVE_OK. Las dos órdenes se
+     *    pueden repetir sin problema.
+     */
+    public synchronized void claveConfirmada(String id) {
+        Estacion est = estaciones.get(id);
+        if (est == null || !est.isConectada()) {
+            return;
+        }
+        if (est.cambiarCausa(Estacion.Causa.REVOCADA, false)) {
+            log(id, "su Engine ya tiene la clave nueva: deja de estar revocada");
+            auditoria.registrar(id, est.getIp(), Auditoria.Accion.ACTIVACION, Auditoria.Resultado.INFO,
+                    "El Engine confirma la clave nueva (CLAVE_OK): se quita la causa REVOCADA"
+                    + (est.getCausas().isEmpty() ? "" : "; sigue fuera de servicio por " + est.getCausas()));
+        }
+        KafkaCentralManager k = kafkaManager;
+        if (k != null) {
+            k.publicarOrden(id, (est.getCausas().isEmpty() ? "ACTIVAR#" : "BLOQUEAR#") + id);
+        }
+        //En FUGA o REGANDO no se toca: ya volverá a su estado operativo al terminar
+        if (est.getEstado() == EstadoWS.DISPONIBLE || est.getEstado() == EstadoWS.FUERA_SERVICIO) {
+            cambiarEstado(est, estadoOperativo(est));
         }
     }
 
@@ -358,10 +471,22 @@ public class RegistroEstaciones {
     }
 
     /**
-     * Estado de una estación conectada y sin fuga: DISPONIBLE, o FUERA_SERVICIO si está bloqueada.
+     * Estado de una estación conectada y sin fuga: DISPONIBLE, o FUERA_SERVICIO si le queda
+     * alguna causa (bloqueo manual, clima o revocación).
      */
     private EstadoWS estadoOperativo(Estacion est) {
-        return est.isBloqueada() ? EstadoWS.FUERA_SERVICIO : EstadoWS.DISPONIBLE;
+        return est.getCausas().isEmpty() ? EstadoWS.DISPONIBLE : EstadoWS.FUERA_SERVICIO;
+    }
+
+    /**
+     * "claves revocadas, alerta meteorológica" (para los mensajes del panel).
+     */
+    private static String describirCausas(Estacion est) {
+        List<String> textos = new ArrayList<>();
+        for (Estacion.Causa causa : est.getCausas()) {
+            textos.add(causa.getDescripcion());
+        }
+        return String.join(", ", textos);
     }
 
     /**

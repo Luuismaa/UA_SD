@@ -120,7 +120,15 @@ public class KafkaCentralManager {
      */
     public boolean publicarOrden(String idWS, String orden){
         Estacion est = registro.getEstacion(idWS);
-        String clave = est != null ? est.getClaveAes() : null;
+        return publicarOrden(idWS, orden, est != null ? est.getClaveAes() : null);
+    }
+
+    /**
+     * Igual, pero con una clave concreta. Lo usa la revocación: el BLOQUEAR tiene que ir cifrado
+     * con la clave ANTIGUA (la única que tiene el Engine), que en ese momento ya se ha quitado de
+     * la estación.
+     */
+    boolean publicarOrden(String idWS, String orden, String clave){
         if(clave == null){
             String codigo = orden.split("#", 2)[0];
             log("Orden " + codigo + " para " + idWS + " NO enviada: la estación no tiene clave");
@@ -424,9 +432,27 @@ public class KafkaCentralManager {
             case DISPONIBLE -> null;
             case REGANDO -> "La estación ya está regando";
             case FUGA -> "La estación tiene una fuga";
-            case FUERA_SERVICIO -> "La estación está fuera de servicio";
+            case FUERA_SERVICIO -> motivoFueraServicio(est);
             case DESCONECTADA -> "La estación está desconectada";
         };
+    }
+
+    /**
+     * "La estación está fuera de servicio (claves revocadas, alerta meteorológica)": el operario
+     * sabe por qué, y si es el clima ya sabe que no tiene sentido insistir.
+     */
+    private static String motivoFueraServicio(Estacion est){
+        StringBuilder motivo = new StringBuilder("La estación está fuera de servicio");
+        if(!est.getCausas().isEmpty()){
+            motivo.append(" (");
+            boolean primera = true;
+            for(Estacion.Causa causa : est.getCausas()){
+                motivo.append(primera ? "" : ", ").append(causa.getDescripcion());
+                primera = false;
+            }
+            motivo.append(')');
+        }
+        return motivo.toString();
     }
 
     /**

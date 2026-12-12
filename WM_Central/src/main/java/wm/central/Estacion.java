@@ -2,6 +2,10 @@ package wm.central;
 
 import wm.common.protocol.EstadoWS;
 
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Set;
+
 /**
  * Ficha de una estación de riego tal y como la conoce la Central.
  *
@@ -12,6 +16,27 @@ import wm.common.protocol.EstadoWS;
  */
 public class Estacion {
 
+    /**
+     * Por qué está FUERA_SERVICIO (D11). Pueden coincidir varias: una WS bloqueada a mano a la que
+     * además le revocan las claves sigue bloqueada cuando vuelve con REAUTH. Solo está disponible
+     * cuando no le queda ninguna.
+     */
+    public enum Causa {
+        MANUAL("bloqueada desde la Central"),          //Bloquear/Activar del panel. Se guarda en la BD (fuera_servicio)
+        CLIMA("alerta meteorológica"),                 //La pone y la quita el clima (bloque 10)
+        REVOCADA("claves revocadas");                  //Se guarda en la BD (revocada). Se quita con el CLAVE_OK tras el REAUTH
+
+        private final String descripcion;
+
+        Causa(String descripcion) {
+            this.descripcion = descripcion;
+        }
+
+        public String getDescripcion() {
+            return descripcion;
+        }
+    }
+
     private final String id;
     private volatile String ubicacion;
 
@@ -21,9 +46,11 @@ public class Estacion {
     //¿Hay ahora mismo un Monitor conectado y autenticado con este ID?
     private volatile boolean conectada = false;
 
-    //¿La ha bloqueado la Central? Se guarda en la BD y sobrevive a reinicios. Mientras esté
-    //bloqueada, al conectarse o al resolver una fuga pasa a FUERA_SERVICIO en vez de DISPONIBLE
-    private volatile boolean bloqueada;
+    //Causas de fuera de servicio. Mientras quede alguna, al conectarse o al resolver una fuga
+    //pasa a FUERA_SERVICIO en vez de DISPONIBLE. Es un conjunto que no se modifica: cada cambio
+    //pone uno nuevo (copia al escribir), así el panel puede leerlo desde otro hilo sin cerrojos
+    //y nunca ve un conjunto a medio cambiar
+    private volatile Set<Causa> causas;
 
     //Datos del riego en curso para el panel (llegan con la telemetría de la WS)
     private volatile double caudal = 0.0;      //L/min
@@ -47,10 +74,21 @@ public class Estacion {
     //cifra con otra clave). null = sin problema. Se ve en el panel (y en estado_ws, bloque 8)
     private volatile String error = null;
 
-    public Estacion(String id, String ubicacion, boolean bloqueada) {
+    /**
+     * @param bloqueada causa MANUAL (columna fuera_servicio de la BD)
+     * @param revocada  causa REVOCADA (columna revocada de la BD)
+     */
+    public Estacion(String id, String ubicacion, boolean bloqueada, boolean revocada) {
         this.id = id;
         this.ubicacion = ubicacion;
-        this.bloqueada = bloqueada;
+        EnumSet<Causa> iniciales = EnumSet.noneOf(Causa.class);
+        if (bloqueada) {
+            iniciales.add(Causa.MANUAL);
+        }
+        if (revocada) {
+            iniciales.add(Causa.REVOCADA);
+        }
+        this.causas = Collections.unmodifiableSet(iniciales);
     }
 
     public String getId() {
@@ -69,8 +107,24 @@ public class Estacion {
         return conectada;
     }
 
+    /**
+     * Las causas de fuera de servicio que tiene ahora (vacío = ninguna). No se puede modificar.
+     */
+    public Set<Causa> getCausas() {
+        return causas;
+    }
+
+    public boolean tieneCausa(Causa causa) {
+        return causas.contains(causa);
+    }
+
+    //Bloqueada a mano desde la Central (la causa MANUAL)
     public boolean isBloqueada() {
-        return bloqueada;
+        return causas.contains(Causa.MANUAL);
+    }
+
+    public boolean isRevocada() {
+        return causas.contains(Causa.REVOCADA);
     }
 
     public double getCaudal() {
@@ -132,8 +186,22 @@ public class Estacion {
         this.conectada = conectada;
     }
 
-    void setBloqueada(boolean bloqueada) {
-        this.bloqueada = bloqueada;
+    /**
+     * Añade o quita una causa (de paquete: solo RegistroEstaciones, dentro de sus métodos synchronized).
+     * @return true si ha cambiado algo
+     */
+    boolean cambiarCausa(Causa causa, boolean presente) {
+        if (causas.contains(causa) == presente) {
+            return false;
+        }
+        EnumSet<Causa> nuevas = causas.isEmpty() ? EnumSet.noneOf(Causa.class) : EnumSet.copyOf(causas);
+        if (presente) {
+            nuevas.add(causa);
+        } else {
+            nuevas.remove(causa);
+        }
+        causas = Collections.unmodifiableSet(nuevas);
+        return true;
     }
 
     void setCaudal(double caudal) {
@@ -150,6 +218,6 @@ public class Estacion {
 
     @Override
     public String toString() {
-        return id + " (" + ubicacion + ") " + estado + (bloqueada ? " [bloqueada]" : "");
+        return id + " (" + ubicacion + ") " + estado + (causas.isEmpty() ? "" : " " + causas);
     }
 }

@@ -162,9 +162,20 @@ public class CentralCore {
         registro.bloquear(idWS);
     }
 
-    public void activar(String idWS) {
+    /**
+     * Quita el bloqueo manual. Si le queda otra causa (clima, revocación), sigue fuera de servicio.
+     */
+    public RegistroEstaciones.ResultadoAccion activar(String idWS) {
         log("Activación de " + idWS + " ordenada desde la Central");
-        registro.activar(idWS);
+        return registro.activar(idWS);
+    }
+
+    /**
+     * Revoca las claves de una WS (diseño §12). Para volver necesita REAUTH desde su menú.
+     */
+    public RegistroEstaciones.ResultadoAccion revocar(String idWS) {
+        log("Revocación de las claves de " + idWS + " ordenada desde la Central");
+        return registro.revocar(idWS);
     }
 
     public RegistroEstaciones getRegistro() {

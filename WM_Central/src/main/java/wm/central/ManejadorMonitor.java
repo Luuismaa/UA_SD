@@ -29,7 +29,7 @@ import javax.net.ssl.SSLException;
  *      nadie puede leer ni el token ni la clave que se entrega.
  *   3. Bucle: todos los mensajes llegan cifrados con la clave de la WS (ENC#...):
  *        LATIDO, FUGA, FUGA_RESUELTA, CLAVE_OK... hasta EOT, caída, falta de latidos o hasta que
- *        la Central cierre la conexión (baja en el Registry; revocación en el bloque 7)
+ *        la Central cierre la conexión (baja en el Registry o revocación: Sesion)
  *   4. Al salir (sea como sea): la estación pasa a DESCONECTADA
  */
 public class ManejadorMonitor implements ManejadorConexion {
@@ -67,8 +67,9 @@ public class ManejadorMonitor implements ManejadorConexion {
         String origen = String.valueOf(socket.getRemoteSocketAddress());
         //IP del Monitor (sin el puerto) para la auditoría: "desde dónde" se produce cada evento
         String ip = socket.getInetAddress().getHostAddress();
-        //Permite que otro hilo de la Central cierre esta conexión (p. ej. baja en el Registry)
-        Sesion sesion = new Sesion(socket, ip);
+        //Permite que otro hilo de la Central cierre esta conexión (baja en el Registry o revocación).
+        //Se crea en cuanto existe la ConexionesTramas (la revocación envía por ella un último aviso)
+        Sesion sesion = null;
         //null hasta que la autenticación sea correcta: así el finally solo desconecta
         //estaciones que de verdad estaban conectadas a través de ESTA conexión
         String idWS = null;
@@ -77,6 +78,7 @@ public class ManejadorMonitor implements ManejadorConexion {
 
         try {
             ConexionesTramas conexion = new ConexionesTramas(socket);
+            sesion = new Sesion(socket, conexion, ip);
             //Cualquier lectura que tarde más de 3 s lanzará SocketTimeoutException
             conexion.setTimeout(TIMEOUT_LATIDO_MS);
 
@@ -148,7 +150,11 @@ public class ManejadorMonitor implements ManejadorConexion {
                         "Handshake TLS fallido: " + e.getMessage());
             }
         } catch (IOException e) {
-            log(idWS != null ? idWS : origen, "error de comunicación: " + e.getMessage());
+            //Si la ha cerrado la propia Central (baja o revocación), el "Socket closed" no es un
+            //error: el finally escribe el motivo real
+            if (sesion == null || sesion.getMotivoCierre() == null) {
+                log(idWS != null ? idWS : origen, "error de comunicación: " + e.getMessage());
+            }
             motivoFin = "error de comunicación: " + e.getMessage();
         } finally {
             //4) Salga como salga: si estaba autenticada, pasa a DESCONECTADA.
@@ -156,7 +162,7 @@ public class ManejadorMonitor implements ManejadorConexion {
             if (idWS != null) {
                 //Si la ha cerrado la Central (Sesion.cerrar), la lectura bloqueada falla con un error
                 //genérico ("Socket closed"): el motivo real es el que se guardó al cerrarla
-                if (sesion.getMotivoCierre() != null) {
+                if (sesion != null && sesion.getMotivoCierre() != null) {
                     motivoFin = "la Central cierra la conexión: " + sesion.getMotivoCierre();
                     log(idWS, motivoFin);
                 }
@@ -280,9 +286,10 @@ public class ManejadorMonitor implements ManejadorConexion {
                     registro.resolverFuga(idWS);
                     break;
                 case "CLAVE_OK":
-                    //El Engine ya tiene la clave. En el bloque 7, tras un REAUTH, aquí se enviará el
-                    //ACTIVAR pendiente (si se activara antes, el Engine no podría descifrarlo)
+                    //El Engine ya tiene la clave: tras un REAUTH deja de estar revocada, y la Central le
+                    //envía ACTIVAR o BLOQUEAR según lo que tenga apuntado (antes no: no lo entendería)
                     log(idWS, "el Engine confirma que tiene la clave (CLAVE_OK)");
+                    registro.claveConfirmada(idWS);
                     break;
                 default:
                     log(idWS, "código desconocido, ignorado: '" + campos[0] + "'");

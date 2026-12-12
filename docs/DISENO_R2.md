@@ -158,8 +158,8 @@ Igual que en la R1 (ENQ/ACK, tramas, latido cada 1 s, timeout de 3 s), con estos
 | `AUTH_KO#WS-03#<motivo>` | C → M | No | `NO_REGISTRADA`, `TOKEN_INVALIDO`, `TOKEN_CADUCADO`, `REVOCADA`, `ID_DUPLICADO`, `FORMATO_INVALIDO` |
 | `ENC#` + `LATIDO#WS-03` | M → C | **Sí** | Cada segundo |
 | `ENC#` + `FUGA#WS-03` / `FUGA_RESUELTA#WS-03` | M → C | **Sí** | Como en la R1 |
-| `ENC#` + `CLAVE_OK#WS-03` | M → C | **Sí** | El Engine ya tiene la clave. La Central envía entonces el `ACTIVAR` que tuviera pendiente (tras un `REAUTH`). |
-| `ENC#` + `REVOCADA#WS-03` | C → M | **Sí**, con la clave antigua | La Central lo envía, borra la clave y cierra la conexión |
+| `ENC#` + `CLAVE_OK#WS-03` | M → C | **Sí** | El Engine ya tiene la clave. Si venía de una revocación, se le quita la causa `REVOCADA`. La Central envía al Engine `ACTIVAR` si no le queda ninguna causa o `BLOQUEAR` si le queda alguna (así el Engine siempre acaba como lo tiene apuntado la Central). |
+| `ENC#` + `REVOCADA#WS-03` | C → M | **Sí**, con la clave antigua | La Central lo envía **sin esperar ACK** y cierra la conexión. Al Monitor le llega donde esperaba el ACK de su `LATIDO`: `enviarMensaje` lanza `TramaInesperadaException` (es una `IOException`) y `getTexto()` da el aviso cifrado. Si no lo lee, al reconectar con `AUTH` recibe `AUTH_KO#...#REVOCADA`. |
 
 **Comprobaciones del AUTH, por orden:** ¿`registrada = 1`? → ¿`SHA-256(token) = token_hash`? → ¿`token_expira` todavía no ha pasado? → si es `AUTH`, ¿`revocada = 0`? → ¿no hay otra conexión con ese ID? → `AUTH_OK`.
 
@@ -169,6 +169,7 @@ Igual que en la R1 (ENQ/ACK, tramas, latido cada 1 s, timeout de 3 s), con estos
 - Si la Central tiene un fallo interno durante el AUTH (p. ej. la BD no responde), **no envía `AUTH_KO`**: cierra la conexión. El Monitor lo trata como "Central no disponible" y reintenta.
 - Si la WS se da de baja en el Registry con el Monitor conectado, la Central **cierra la conexión** (≤ 2 s). Al reconectar, el Monitor recibe `AUTH_KO#...#NO_REGISTRADA`.
 - Un mensaje que no se puede descifrar se ignora (no cuenta su contenido, pero sí como latido) y se audita `ERROR_DESCIFRADO` una vez al empezar y otra al arreglarse.
+- `CLAVE_OK` llega en cada conexión (D15), no solo tras un `REAUTH`: el `ACTIVAR`/`BLOQUEAR` que provoca se puede repetir sin problema.
 
 ---
 
@@ -298,11 +299,14 @@ para cada WS:
 
 ## 12. Revocación (opción en el panel de la Central)
 
-1. `BLOQUEAR` por Kafka, cifrado con la clave antigua (el Engine corta el riego si lo había y muestra "Fuera de servicio").
-2. `REVOCADA#WS-03` por el socket, cifrado con la clave antigua, y se cierra la conexión.
-3. `clave_aes = NULL`, `revocada = 1`, se añade la causa `REVOCADA` y se audita `REVOCACION`.
-4. El Monitor envía `SIN_CLAVE` al Engine.
-5. Para volver: `REAUTH` desde el menú → clave nueva → el Monitor envía `CLAVE#` al Engine → `CLAVE_OK` a la Central → si no queda ninguna otra causa, `ACTIVAR` (cifrado con la clave nueva).
+1. BD: `clave_aes = NULL`, `revocada = 1`. Va primero: si la BD falla, no se hace nada y el panel lo dice.
+2. Memoria: la WS se queda sin clave y con la causa `REVOCADA`. Se audita `REVOCACION`.
+3. `BLOQUEAR` por Kafka, cifrado con la clave antigua (el Engine corta el riego si lo había y muestra "Fuera de servicio").
+4. Si el Monitor está conectado: `REVOCADA#WS-03` por el socket, cifrado con la clave antigua, y se cierra la conexión. El riego que hubiera se cierra como en cualquier desconexión.
+5. El Monitor envía `SIN_CLAVE` al Engine y deja de reconectarse solo.
+6. Para volver: `REAUTH` desde el menú → clave nueva (la WS sigue `FUERA_SERVICIO` con la causa `REVOCADA`) → el Monitor envía `CLAVE#` al Engine → `CLAVE_OK` a la Central → se quita la causa `REVOCADA` → `ACTIVAR` (cifrado con la clave nueva) si no queda ninguna otra causa; si queda, `BLOQUEAR`.
+
+No se revoca una WS que ya está revocada ni una que todavía no tiene clave, y no hay "revocar todas". El botón "Activar" solo quita la causa `MANUAL`: no sirve para saltarse una revocación ni una alerta de clima.
 
 ---
 

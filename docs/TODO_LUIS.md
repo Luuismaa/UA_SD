@@ -59,9 +59,9 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [x] Auditar `SOLICITUD_RIEGO` (con la IP del FO), `RIEGO_AUTORIZADO` / `DENEGADO`, `INICIO`, `FIN` y `FUGA`.
 
 ### Bloque 7. Causas de fuera de servicio y revocación (1 h 30 min) 🔴
-- [ ] `Estacion`: conjunto de causas (`MANUAL`, `CLIMA`, `REVOCADA`). Está FUERA_SERVICIO si hay alguna. `activar` solo quita `MANUAL`.
-- [ ] Botón "Revocar claves" en el panel web (`PanelWeb` + `panel.html`). 🟡 También en la ventana Swing.
-- [ ] Secuencia de revocación de §12, y `CLAVE_OK` → el `ACTIVAR` que estuviera pendiente.
+- [x] `Estacion`: conjunto de causas (`MANUAL`, `CLIMA`, `REVOCADA`). Está FUERA_SERVICIO si hay alguna. `activar` solo quita `MANUAL`.
+- [x] Botón "Revocar claves" en el panel web (`PanelWeb` + `panel.html`). 🟡 También en la ventana Swing.
+- [x] Secuencia de revocación de §12, y `CLAVE_OK` → el `ACTIVAR` que estuviera pendiente.
 
 **Objetivo del sábado por la noche:** con el Monitor y el Engine de Jaime → alta en el Registry → AUTH → riego cifrado → revocar → REAUTH.
 

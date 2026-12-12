@@ -20,6 +20,8 @@ import java.net.SocketException;
  * Regla de uso: solo UN hilo debe leer de la conexión (recibirMensaje). Varios hilos sí
  * pueden enviar a la vez (enviarMensaje es synchronized). En nuestro protocolo esto se
  * cumple porque la Central nunca inicia mensajes por socket: solo responde.
+ * Única excepción (R2): el aviso de revocación, que la Central envía con enviarSinConfirmar()
+ * justo antes de cerrar la conexión.
  */
 public class ConexionesTramas {
 
@@ -78,6 +80,8 @@ public class ConexionesTramas {
      * cable o quedarse uno con el ACK del otro.
      *
      * @param texto mensaje con formato CODIGO#campo1#...
+     * @throws TramaInesperadaException si en vez del ACK llega un mensaje (el aviso de revocación
+     *         de la Central, que cuelga justo después)
      * @throws IOException si la conexión falla o el otro lado rechaza la trama 3 veces
      */
     public synchronized void enviarMensaje(String texto) throws IOException {
@@ -91,12 +95,38 @@ public class ConexionesTramas {
             if (respuesta == SocketProtocol.ACK) {
                 return;
             }
+            if (respuesta == SocketProtocol.STX) {
+                //En vez del ACK llega un mensaje: el último aviso de la Central antes de colgar.
+                //Se lee entero para que quien llame pueda saber qué decía
+                try {
+                    throw new TramaInesperadaException(SocketProtocol.parseFrame(leerRestoTrama()));
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Se esperaba ACK y ha llegado una trama corrupta");
+                }
+            }
             if (respuesta != SocketProtocol.NACK) {
                 throw new IOException("Se esperaba ACK o NACK y llegó el byte " + respuesta);
             }
             System.err.println("[TRAMA] NACK recibido, reenviando (" + intento + "/" + MAX_REINTENTOS + ")");
         }
         throw new IOException("El otro extremo ha rechazado la trama " + MAX_REINTENTOS + " veces");
+    }
+
+    /**
+     * Envía un mensaje empaquetado en trama SIN esperar el ACK. Solo para el último mensaje antes
+     * de cerrar la conexión (la Central avisa de una revocación y cuelga).
+     *
+     * Por qué no enviarMensaje(): en la Central ya hay un hilo bloqueado leyendo de esta conexión
+     * (recibirMensaje). Si otro hilo esperase aquí el ACK, los dos leerían a la vez del mismo
+     * socket y uno se quedaría con el byte del otro. Como la conexión se cierra justo después,
+     * el ACK no hace falta: si el otro extremo no llega a leer el aviso, lo sabrá igualmente al
+     * reconectarse (la Central le contestará AUTH_KO con el motivo).
+     *
+     * synchronized: la trama sale entera, sin mezclarse con un ACK que esté enviando el hilo lector.
+     */
+    public synchronized void enviarSinConfirmar(String texto) throws IOException {
+        out.write(SocketProtocol.buildFrame(texto));
+        out.flush();
     }
 
     /**
@@ -123,23 +153,7 @@ public class ConexionesTramas {
                 continue;
             }
 
-            //Leemos DATA hasta encontrar ETX
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
-            while ((b = leerByte()) != SocketProtocol.ETX) {
-                if (data.size() >= MAX_DATA) {
-                    throw new IOException("Trama demasiado larga (más de " + MAX_DATA + " bytes)");
-                }
-                data.write(b);
-            }
-            byte lrc = leerByte();
-
-            //Reconstruimos la trama completa y la validamos con el código de SocketProtocol
-            byte[] dataBytes = data.toByteArray();
-            byte[] trama = new byte[dataBytes.length + 3];
-            trama[0] = SocketProtocol.STX;
-            System.arraycopy(dataBytes, 0, trama, 1, dataBytes.length);
-            trama[trama.length - 2] = SocketProtocol.ETX;
-            trama[trama.length - 1] = lrc;
+            byte[] trama = leerRestoTrama();
 
             try {
                 String texto = SocketProtocol.parseFrame(trama);
@@ -153,6 +167,32 @@ public class ConexionesTramas {
             }
         }
         throw new IOException("Recibidas " + MAX_REINTENTOS + " tramas corruptas seguidas");
+    }
+
+    /**
+     * Lee lo que queda de una trama cuyo STX ya se ha leído (DATA hasta ETX, y el LRC) y la
+     * devuelve completa, lista para SocketProtocol.parseFrame (que comprueba el LRC).
+     */
+    private byte[] leerRestoTrama() throws IOException {
+        //Leemos DATA hasta encontrar ETX
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte b;
+        while ((b = leerByte()) != SocketProtocol.ETX) {
+            if (data.size() >= MAX_DATA) {
+                throw new IOException("Trama demasiado larga (más de " + MAX_DATA + " bytes)");
+            }
+            data.write(b);
+        }
+        byte lrc = leerByte();
+
+        //Reconstruimos la trama completa
+        byte[] dataBytes = data.toByteArray();
+        byte[] trama = new byte[dataBytes.length + 3];
+        trama[0] = SocketProtocol.STX;
+        System.arraycopy(dataBytes, 0, trama, 1, dataBytes.length);
+        trama[trama.length - 2] = SocketProtocol.ETX;
+        trama[trama.length - 1] = lrc;
+        return trama;
     }
 
     /**
