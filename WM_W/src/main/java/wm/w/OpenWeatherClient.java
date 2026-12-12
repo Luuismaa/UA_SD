@@ -26,7 +26,7 @@ public class OpenWeatherClient {
     /** URL base del endpoint de tiempo actual de OpenWeatherMap. */
     private static final String BASE_URL = "https://api.openweathermap.org/data/2.5/weather";
 
-    /** Tiempo máximo para establecer la conexión HTTP . */
+    /** Tiempo máximo para establecer la conexión HTTP. */
     private static final Duration TIMEOUT_CONEXION = Duration.ofSeconds(3);
 
     /** Tiempo máximo para recibir la respuesta completa de la petición. */
@@ -141,7 +141,10 @@ public class OpenWeatherClient {
                     peticion,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            throw new OpenWeatherException(ERROR_NO_DISPONIBLE, "Error de red o timeout con OpenWeather: " + e.getMessage(), e);
+            throw new OpenWeatherException(
+                    ERROR_NO_DISPONIBLE,
+                    "Error de red o timeout con OpenWeather: " + describirExcepcion(e),
+                    e);
         }
 
         int status = respuesta.statusCode();
@@ -156,7 +159,10 @@ public class OpenWeatherClient {
         try {
             return parsearRespuesta(respuesta.body());
         } catch (JSONException e) {
-            throw new OpenWeatherException(ERROR_NO_DISPONIBLE, "Respuesta JSON inválida de OpenWeather: " + e.getMessage(), e);
+            throw new OpenWeatherException(
+                    ERROR_NO_DISPONIBLE,
+                    "Respuesta JSON inválida de OpenWeather: " + describirExcepcion(e),
+                    e);
         }
     }
 
@@ -208,5 +214,26 @@ public class OpenWeatherClient {
         } catch (Exception e) {
             return cuerpo;
         }
+    }
+
+    /**
+     * Devuelve un texto legible para una excepción sin imprimir nunca {@code null}
+     * (por ejemplo, cuando {@link java.net.ConnectException} carece de mensaje).
+     *
+     * @param e excepción capturada
+     * @return mensaje de la excepción o su nombre de clase (y el de su causa si existe)
+     */
+    private static String describirExcepcion(Throwable e) {
+        if (e.getMessage() != null && !e.getMessage().isBlank()) {
+            return e.getMessage();
+        }
+        Throwable causa = e.getCause();
+        if (causa != null) {
+            if (causa.getMessage() != null && !causa.getMessage().isBlank()) {
+                return e.getClass().getSimpleName() + ": " + causa.getMessage();
+            }
+            return e.getClass().getSimpleName() + " (" + causa.getClass().getSimpleName() + ")";
+        }
+        return e.getClass().getSimpleName();
     }
 }
