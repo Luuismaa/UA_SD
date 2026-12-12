@@ -7,8 +7,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.util.HashMap;
@@ -17,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Scanner;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -86,6 +89,110 @@ public class WM_W {
             return datos != null && codigoError == null;
         }
     }
+    private final Object lockFichero = new Object();
+
+    private void guardarFicheroCiudades(Map<String, String> mapa) throws IOException {
+        synchronized (lockFichero) {
+            Path padre = ficheroCiudades.toAbsolutePath().getParent();
+            if (padre != null) {
+                Files.createDirectories(padre);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String> entry : mapa.entrySet()) {
+                sb.append(entry.getKey()).append('=').append(entry.getValue()).append(System.lineSeparator());
+            }
+            Path dirTemp = padre != null ? padre : Path.of(".");
+            Path temp = Files.createTempFile(dirTemp, "ciudades.", ".tmp");
+            try {
+                Files.writeString(temp, sb.toString(), StandardCharsets.UTF_8);
+                try {
+                    Files.move(temp, ficheroCiudades, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temp, ficheroCiudades, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException e) {
+                Files.deleteIfExists(temp);
+                throw e;
+            }
+        }
+    }
+
+    private static void mostrarMenu() {
+        System.out.println("\n--- PANEL DE CONTROL WM_W ---");
+        System.out.println(" 1: Ver ciudades actuales");
+        System.out.println(" 2: Asignar / cambiar ciudad de una WS");
+        System.out.println(" 3: Quitar una WS");
+        System.out.println("-----------------------------");
+    }
+
+    public void ejecutarMenu() {
+        mostrarMenu();
+        Scanner scanner = new Scanner(System.in);
+        System.out.print("> ");
+        while (scanner.hasNextLine()) {
+            String opcion = scanner.nextLine().trim();
+            switch (opcion) {
+                case "1": {
+                    Map<String, String> mapa = leerFicheroCiudades();
+                    if (mapa == null || mapa.isEmpty()) {
+                        System.out.println(" (Sin estaciones en " + ficheroCiudades + ")");
+                    } else {
+                        mapa.forEach((ws, ciudad) -> System.out.println(" " + ws + " = " + ciudad));
+                    }
+                    break;
+                }
+                case "2": {
+                    System.out.print(" ID de la WS (ej. WS-03): ");
+                    if (!scanner.hasNextLine()) return;
+                    String idWs = scanner.nextLine().trim();
+                    if (!idWs.matches("WS-\\d{2}")) {
+                        System.out.println(" ERR: Formato inválido (use WS-XX)");
+                        break;
+                    }
+                    System.out.print(" Ciudad (ej. Alicante,ES): ");
+                    if (!scanner.hasNextLine()) return;
+                    String ciudad = scanner.nextLine().trim();
+                    if (ciudad.isEmpty() || ciudad.contains("=")) {
+                        System.out.println(" ERR: Ciudad inválida");
+                        break;
+                    }
+                    Map<String, String> mapa = leerFicheroCiudades();
+                    if (mapa == null) mapa = new LinkedHashMap<>();
+                    mapa.put(idWs, ciudad);
+                    try {
+                        guardarFicheroCiudades(mapa);
+                        log("Actualizado " + idWs + "=" + ciudad + " (se aplicará en el próximo ciclo)");
+                    } catch (IOException e) {
+                        logErr("No se pudo guardar " + ficheroCiudades + ": " + e.getMessage());
+                    }
+                    break;
+                }
+                case "3": {
+                    System.out.print(" ID de la WS a quitar: ");
+                    if (!scanner.hasNextLine()) return;
+                    String idWs = scanner.nextLine().trim();
+                    Map<String, String> mapa = leerFicheroCiudades();
+                    if (mapa == null || mapa.remove(idWs) == null) {
+                        System.out.println(" No encontrada en " + ficheroCiudades);
+                        break;
+                    }
+                    try {
+                        guardarFicheroCiudades(mapa);
+                        log("Eliminada " + idWs + " de " + ficheroCiudades + " (se enviará DELETE en el próximo ciclo)");
+                    } catch (IOException e) {
+                        logErr("No se pudo guardar " + ficheroCiudades + ": " + e.getMessage());
+                    }
+                    break;
+                }
+                case "":
+                    break;
+                default:
+                    System.out.println(" Opción no reconocida.");
+                    mostrarMenu();
+            }
+            System.out.print("> ");
+        }
+    }
 
     /**
      * Constructor que inicializa los clientes HTTP y guarda la configuración de WM_W.
@@ -133,37 +240,39 @@ public class WM_W {
      * @return mapa {@code idWS -> ciudad} manteniendo el orden del fichero, o {@code null} si falla la lectura
      */
     private Map<String, String> leerFicheroCiudades() {
-        try {
-            List<String> lineas = Files.readAllLines(ficheroCiudades, StandardCharsets.UTF_8);
-            Map<String, String> mapa = new LinkedHashMap<>();
+        synchronized (lockFichero) {
+            try {
+                List<String> lineas = Files.readAllLines(ficheroCiudades, StandardCharsets.UTF_8);
+                Map<String, String> mapa = new LinkedHashMap<>();
 
-            for (String linea : lineas) {
-                String limpia = linea.trim();
-                if (limpia.isEmpty() || limpia.startsWith("#")) {
-                    continue;
+                for (String linea : lineas) {
+                    String limpia = linea.trim();
+                    if (limpia.isEmpty() || limpia.startsWith("#")) {
+                        continue;
+                    }
+                    int sep = limpia.indexOf('=');
+                    if (sep <= 0 || sep == limpia.length() - 1) {
+                        continue;
+                    }
+                    String idWs = limpia.substring(0, sep).trim();
+                    String ciudad = limpia.substring(sep + 1).trim();
+                    if (!idWs.isEmpty() && !ciudad.isEmpty()) {
+                        mapa.put(idWs, ciudad);
+                    }
                 }
-                int sep = limpia.indexOf('=');
-                if (sep <= 0 || sep == limpia.length() - 1) {
-                    continue;
-                }
-                String idWs = limpia.substring(0, sep).trim();
-                String ciudad = limpia.substring(sep + 1).trim();
-                if (!idWs.isEmpty() && !ciudad.isEmpty()) {
-                    mapa.put(idWs, ciudad);
-                }
-            }
 
-            if (Boolean.FALSE.equals(ficheroOk)) {
-                log("Lectura de " + ficheroCiudades + " restablecida");
+                if (Boolean.FALSE.equals(ficheroOk)) {
+                    log("Lectura de " + ficheroCiudades + " restablecida");
+                }
+                ficheroOk = true;
+                return mapa;
+            } catch (IOException e) {
+                if (!Boolean.FALSE.equals(ficheroOk)) {
+                    logErr("No se puede leer " + ficheroCiudades + ": " + e.getMessage());
+                }
+                ficheroOk = false;
+                return null;
             }
-            ficheroOk = true;
-            return mapa;
-        } catch (IOException e) {
-            if (!Boolean.FALSE.equals(ficheroOk)) {
-                logErr("No se puede leer " + ficheroCiudades + ": " + e.getMessage());
-            }
-            ficheroOk = false;
-            return null;
         }
     }
 
@@ -517,5 +626,6 @@ public class WM_W {
         WM_W app = new WM_W(openWeatherKey, apiCentralUrl, apiCentralKey, Path.of(rutaFichero.trim()));
         Runtime.getRuntime().addShutdownHook(new Thread(app::detener));
         app.start();
+        app.ejecutarMenu();
     }
 }
