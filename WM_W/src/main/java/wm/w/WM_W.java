@@ -450,7 +450,8 @@ public class WM_W {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            logErr("Error inesperado en el ciclo de clima: " + e.getMessage());
+            logErr("Error inesperado en el ciclo de clima: "
+                + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
         }
     }
 
