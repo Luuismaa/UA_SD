@@ -28,7 +28,6 @@ import wm.common.network.SocketServer;
 import wm.common.protocol.SocketProtocol;
 import wm.common.security.Cifrado;
 import wm.common.security.ConfiguracionTLS;
-import wm.common.security.MensajeNoComprensibleException;
 /**
  * Monitor de una estación de riego (WM_WS_M).
  *
@@ -86,6 +85,7 @@ public class WM_WS_M {
     private volatile String token = null;
     private volatile String tokenCaducidad = null;
     private volatile String claveAES = null;
+    private volatile long versionClave = 0;
     private volatile boolean reconectarAuto = true;
     private volatile String modoProximoAuth = "AUTH";
     /**
@@ -118,6 +118,7 @@ public class WM_WS_M {
 
     private static class EstadoConexionEngine {
         String ultimaClaveEnviada = null;
+        long ultimaVersionEnviada = 0;
     }
 
     private static boolean esClaveValida(String claveB64) {
@@ -321,6 +322,7 @@ public class WM_WS_M {
                     throw new IOException("AUTH_OK recibido sin clave AES-256 válida");
                 }
                 this.claveAES = claveRecibida;
+                this.versionClave++;
                 this.central = cliente;
                 log("Autenticada en WM_Central (" + modo + ")");
                 if (enFuga) {
@@ -332,7 +334,6 @@ public class WM_WS_M {
                 cancelarTareaLatido();
                 tareaLatido = planificador.scheduleAtFixedRate(
                         this::enviarLatido, LATIDO_MS, LATIDO_MS, TimeUnit.MILLISECONDS);
-                iniciarEscuchaCentral(cliente, claveRecibida);
                 return;
             } else if ("AUTH_KO".equals(campos[0])) {
                 String motivo = campos.length > 2 ? campos[2] : "DESCONOCIDO";
@@ -755,42 +756,6 @@ public class WM_WS_M {
             return null;
         }
     }
-    /**
-     * Escucha mensajes entrantes desde WM_Central (principalmente ENC#REVOCADA#idWS).
-     * Ignora SocketTimeoutException porque en operación normal la Central no envía nada.
-     */
-    private void iniciarEscuchaCentral(INetworkClient cliente, String claveConexion) {
-        Thread lector = new Thread(() -> {
-            while (this.central == cliente) {
-                try {
-                    String trama = cliente.receiveMessage();
-                    if (trama == null) {
-                        manejarDesconexionCentral(cliente, "la Central cerró la conexión (EOT)");
-                        return;
-                    }
-                    String claro = Cifrado.descifrar(trama, claveConexion);
-                    if (claro.equals("REVOCADA#" + idWS) || claro.startsWith("REVOCADA#")) {
-                        log("Claves revocadas: vuelva a autenticarse desde el menú (opción 2)");
-                        reconectarAuto = false;
-                        claveAES = null;
-                        desconectarSiEsActual(cliente);
-                        return;
-                    }
-                    log("Mensaje inesperado de WM_Central ignorado: " + claro);
-                } catch (SocketTimeoutException e) {
-                    // Timeout de lectura normal (30 s sin mensajes desde la Central): seguir esperando
-                } catch (MensajeNoComprensibleException | IllegalArgumentException e) {
-                    log("Mensaje no comprensible recibido desde WM_Central");
-                } catch (IOException e) {
-                    manejarDesconexionCentral(cliente, e.getMessage());
-                    return;
-                }
-            }
-        }, "Lector-Central-" + idWS);
-        lector.setDaemon(true);
-        lector.start();
-    }
-
     private synchronized void desconectarSiEsActual(INetworkClient cliente) {
         if (this.central != cliente) {
             return;
