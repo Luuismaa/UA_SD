@@ -43,6 +43,10 @@ public class Estacion {
     //lo eche: baja en el Registry o revocación
     private volatile Sesion sesion = null;
 
+    //Problema de comunicación por Kafka con esta WS, p. ej. "MENSAJES_NO_COMPRENSIBLES" (su Engine
+    //cifra con otra clave). null = sin problema. Se ve en el panel (y en estado_ws, bloque 8)
+    private volatile String error = null;
+
     public Estacion(String id, String ubicacion, boolean bloqueada) {
         this.id = id;
         this.ubicacion = ubicacion;
@@ -94,6 +98,10 @@ public class Estacion {
         return sesion;
     }
 
+    public String getError() {
+        return error;
+    }
+
     //Setters de paquete: solo los usa RegistroEstaciones
 
     void setIp(String ip) {
@@ -106,6 +114,10 @@ public class Estacion {
 
     void setSesion(Sesion sesion) {
         this.sesion = sesion;
+    }
+
+    void setError(String error) {
+        this.error = error;
     }
 
     void setUbicacion(String ubicacion) {

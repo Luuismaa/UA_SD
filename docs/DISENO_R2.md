@@ -191,7 +191,6 @@ La **clave del mensaje de Kafka** (idWS o idFO) sigue yendo **en claro**: el Eng
 |---|---|---|---|
 | `solicitarRiego` | FO → C | No | `SOLICITUD#FO-12#WS-03#60#<ipFO>` ★ (se añade la IP) |
 | `solicitarRiego` | E → C | **Sí** | `SOLICITUD#MANUAL#WS-03#60` |
-| `solicitarRiego` | C → C | No | `SOLICITUD#CENTRAL#WS-03#60` (la Central se lo envía a sí misma) |
 | `ordenesRiego` | C → E | **Sí** | `INICIAR`, `PARAR`, `BLOQUEAR`, `ACTIVAR` (como en la R1) |
 | `inicioRiego` | E → C | **Sí** | Como en la R1 |
 | `estadoRiegoWS` | E → C | **Sí** | Como en la R1 |
@@ -202,9 +201,12 @@ La **clave del mensaje de Kafka** (idWS o idFO) sigue yendo **en claro**: el Eng
 1. En `inicioRiego`, `estadoRiegoWS` y `finRiego`, solo se aceptan mensajes `ENC#`. Uno en claro se descarta y se audita.
 2. En `solicitarRiego`:
    - Con `ENC#`: se descifra con la clave de `record.key()` y tiene que dar `SOLICITUD#MANUAL#<id igual a record.key()>`.
-   - En claro: solo se acepta si el solicitante es `FO-xx`. Un `MANUAL` en claro se rechaza.
+   - En claro: solo se acepta si el solicitante es `FO-xx`. Un `MANUAL` o un `CENTRAL` en claro se rechaza (posible suplantación).
+   - Los riegos que pide el propio panel de la Central **ya no pasan por Kafka**: van a una cola interna del consumidor (`solicitarDesdeCentral`). Así nadie puede hacerse pasar por la Central publicando `SOLICITUD#CENTRAL#...`.
 3. Si falla el descifrado: se audita `ERROR_DESCIFRADO`, `estado_ws.error = 'MENSAJES_NO_COMPRENSIBLES'` y el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."*, **solo al cambiar de estado**. Con el primer mensaje que vuelva a descifrarse bien: *"WS X: comunicación restablecida"*.
 4. Una WS sin clave (revocada) no recibe órdenes, y sus mensajes se ignoran (se auditan una vez).
+5. Un mensaje cifrado con la clave de WS-X que habla de otra estación (id interno ≠ `record.key()`) se rechaza y se audita.
+6. Al arrancar, la Central carga las claves de la BD (D12): entiende al Engine aunque su Monitor todavía no se haya vuelto a autenticar.
 
 **Reglas en el Engine:** si falla el descifrado de una orden → *"Mensajes con WM_Central no comprensibles"*, solo al cambiar de estado. Al volver a descifrar bien → *"Comunicación con WM_Central restablecida"*.
 
@@ -314,7 +316,8 @@ para cada WS:
 | Front | `PUERTO`, `API_CENTRAL_URL` |
 | WM_W | `OPENWEATHER_API_KEY`, `API_CENTRAL_URL`, `API_CENTRAL_KEY`, `FICHERO_CIUDADES` |
 | Monitor | Las de la R1 + `REGISTRY_URL`, `REGISTRY_API_KEY`, `TRUSTSTORE_PATH`, `TRUSTSTORE_PASSWORD`, `DIR_TOKEN` |
-| Engine, FO | Sin cambios (el FO detecta su IP solo) |
+| Engine | Sin cambios |
+| FO | Sin cambios. Detecta su IP solo (la de la interfaz con la que llega al broker); `FO_IP` opcional para forzarla |
 
 **Fuera de Git** (`.gitignore`): `*.p12` con claves privadas, `*-key.pem`, `.env`. El truststore solo contiene certificados públicos, así que puede ir dentro de la imagen de la WS.
 

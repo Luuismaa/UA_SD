@@ -6,8 +6,10 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +24,8 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import wm.common.kafka.Topics;
+import wm.common.security.Cifrado;
+import wm.common.security.MensajeNoComprensibleException;
 
 /**
  * Parte Kafka de la Central: el flujo de riego completo.
@@ -36,6 +40,13 @@ import wm.common.kafka.Topics;
  *
  * Todos los mensajes se procesan en UN único hilo (el del consumidor), así que dos peticiones
  * para la misma WS nunca se validan a la vez.
+ *
+ * Cifrado (R2, diseño §7). Lo que va entre la Central y una WS viaja cifrado con la clave AES de
+ * esa WS (la que recibió su Monitor en el AUTH y él pasó a su Engine):
+ *  - Las órdenes (ordenesRiego) salen cifradas: publicarOrden().
+ *  - Todo mensaje que entra pasa por abrirMensaje(), que lo descifra y decide si se acepta.
+ * La clave del record de Kafka (idWS) va en claro: dice con qué clave hay que descifrar.
+ * Lo que va a los FO no se cifra (los FO no tienen clave: el enunciado pide cifrar Central <-> WS).
  */
 public class KafkaCentralManager {
     //Si la WS no confirma con INICIO en este tiempo, el riego se deniega
@@ -64,6 +75,14 @@ public class KafkaCentralManager {
     private final Map<String, LocalDateTime> iniciosRiego = new ConcurrentHashMap<>();
     //Riegos cuyo operario ya ha recibido el aviso de fuga (para no avisarle dos veces)
     private final Set<String> fugasAvisadas = ConcurrentHashMap.newKeySet();
+    //Problema de comunicación actual con cada WS (SIN_CLAVE o MENSAJES_NO_COMPRENSIBLES). Sirve
+    //para avisar solo cuando CAMBIA: si no, un Engine con la clave mal avisaría una vez por segundo
+    private final Map<String, String> problemasWS = new ConcurrentHashMap<>();
+    //Última IP de cada FO (la trae su SOLICITUD), para la auditoría de los pasos de su riego
+    private final Map<String, String> ipsFO = new ConcurrentHashMap<>();
+    //Riegos pedidos desde la propia Central (panel o ventana). No pasan por Kafka: se procesan en
+    //el hilo del consumidor, como el resto de solicitudes (ver solicitarDesdeCentral)
+    private final Queue<String> solicitudesCentral = new ConcurrentLinkedQueue<>();
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
@@ -91,6 +110,39 @@ public class KafkaCentralManager {
                 log("No se ha podido publicar en " + topic + ": " + error.getMessage());
             }
         });
+    }
+
+    /**
+     * Publica una orden para una WS (INICIAR, PARAR, BLOQUEAR, ACTIVAR) cifrada con su clave.
+     * Si la WS no tiene clave (revocada, o nunca autenticada), la orden NO se envía: el Engine no
+     * podría leerla y, si fuera en claro, cualquiera podría inventarse órdenes. Se registra.
+     * @return true si se ha enviado
+     */
+    public boolean publicarOrden(String idWS, String orden){
+        Estacion est = registro.getEstacion(idWS);
+        String clave = est != null ? est.getClaveAes() : null;
+        if(clave == null){
+            String codigo = orden.split("#", 2)[0];
+            log("Orden " + codigo + " para " + idWS + " NO enviada: la estación no tiene clave");
+            auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ERROR, Auditoria.Resultado.KO,
+                    "Orden " + codigo + " para " + idWS + " no enviada: la estación no tiene clave (revocada o sin autenticar)");
+            return false;
+        }
+        publicarEvento(Topics.ORDENES_RIEGO, idWS, Cifrado.cifrar(orden, clave));
+        return true;
+    }
+
+    /**
+     * Riego pedido desde la Central (panel o ventana): SOLICITUD#CENTRAL#idWS#duracion.
+     *
+     * En la R1 la Central se lo enviaba a sí misma por Kafka, en claro. En la R2 eso sería un
+     * agujero: cualquiera con acceso a Kafka podría publicar "SOLICITUD#CENTRAL#..." y hacerse pasar
+     * por la Central (por eso en claro solo se aceptan FO). Ahora se deja en una cola que el hilo
+     * del consumidor vacía en cada vuelta (cada 300 ms como mucho): misma validación, mismo hilo
+     * (sigue sin haber dos solicitudes validándose a la vez) y sin pasar por Kafka.
+     */
+    public void solicitarDesdeCentral(String idWS, int duracionS){
+        solicitudesCentral.add("SOLICITUD#CENTRAL#" + idWS + "#" + duracionS);
     }
 
     /**
@@ -136,6 +188,15 @@ public class KafkaCentralManager {
                             auditarDescartado(record.topic(), record.value(), e.getClass().getSimpleName());
                         }
                     }
+                    //Solicitudes de la propia Central, en este mismo hilo
+                    String solicitud;
+                    while((solicitud = solicitudesCentral.poll()) != null){
+                        try {
+                            procesarSolicitudRiego(solicitud, System.currentTimeMillis());
+                        } catch (RuntimeException e) {
+                            log("Solicitud de la Central descartada ('" + solicitud + "'): " + e);
+                        }
+                    }
                 }
             }catch(Exception e){
                 if(running){
@@ -149,7 +210,11 @@ public class KafkaCentralManager {
     }
 
     private void procesarMensaje(ConsumerRecord<String,String> record){
-        String mensaje = record.value();
+        //Descifrado y reglas de §7: si no se acepta, ya está registrado por qué
+        String mensaje = abrirMensaje(record);
+        if(mensaje == null){
+            return;
+        }
         switch(record.topic()){
             case Topics.SOLICITAR_RIEGO -> procesarSolicitudRiego(mensaje, record.timestamp());
             case Topics.INICIO_RIEGO -> procesarInicioRiego(mensaje, record.timestamp());
@@ -159,17 +224,142 @@ public class KafkaCentralManager {
     }
 
     /**
-     * SOLICITUD#solicitante#idWS#duracion  (solicitante = FO-xx, MANUAL o CENTRAL)
+     * El "portero" de todo lo que llega por Kafka (diseño §7). Devuelve el mensaje en claro si se
+     * acepta, o null si se descarta (y deja registrado por qué).
+     *
+     *  1. solicitarRiego en claro: solo si lo pide un operario (FO-xx). Los FO no tienen clave.
+     *     Un MANUAL (o un CENTRAL) en claro es alguien haciéndose pasar por una WS (o por la
+     *     Central): se rechaza.
+     *  2. inicioRiego, estadoRiegoWS y finRiego en claro: se rechazan. Solo las WS envían en esos
+     *     topics, y las WS siempre cifran.
+     *  3. Cifrado: la clave del record (idWS) dice de qué estación es y, por tanto, con qué clave se
+     *     descifra. Si la WS no tiene clave, o no se puede descifrar (otra clave o mensaje alterado:
+     *     el tag GCM falla), se ignora y se avisa SOLO al cambiar de situación.
+     *  4. Descifrado, el mensaje tiene que hablar de la misma WS cuya clave lo ha abierto: si no,
+     *     una WS podría usar SU clave para enviar mensajes en nombre de OTRA.
+     */
+    private String abrirMensaje(ConsumerRecord<String,String> record){
+        String topic = record.topic();
+        String valor = record.value();
+        String idWS = record.key();
+        if(valor == null){
+            return null;
+        }
+
+        if(!Cifrado.estaCifrado(valor)){
+            //1) y 2): en claro solo se admite la SOLICITUD de un FO
+            String[] partes = valor.split("#", -1);
+            if(topic.equals(Topics.SOLICITAR_RIEGO) && partes.length > 1 && esIdFO(partes[1])){
+                return valor;
+            }
+            String quien = topic.equals(Topics.SOLICITAR_RIEGO) && partes.length > 1 ? partes[1] : idWS;
+            log("Mensaje SIN CIFRAR en " + topic + " (dice venir de " + quien + "): rechazado");
+            auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ERROR, Auditoria.Resultado.KO,
+                    "Mensaje sin cifrar en " + topic + " que dice venir de " + quien
+                    + ": rechazado (solo los FO pueden enviar en claro; posible suplantación)");
+            return null;
+        }
+
+        //3) ¿De qué estación es? La clave del record
+        Estacion est = idWS != null ? registro.getEstacion(idWS) : null;
+        if(est == null){
+            log("Mensaje cifrado en " + topic + " de una estación desconocida (" + idWS + "): descartado");
+            auditarDescartado(topic, valor, "estación desconocida o no registrada (" + idWS + ")");
+            return null;
+        }
+        String clave = est.getClaveAes();
+        if(clave == null){
+            problemaComunicacion(idWS, "SIN_CLAVE",
+                    "Mensajes de " + idWS + " ignorados: la estación no tiene clave (revocada o sin autenticar)");
+            return null;
+        }
+        String texto;
+        try {
+            texto = Cifrado.descifrar(valor, clave);
+        } catch (MensajeNoComprensibleException e) {
+            problemaComunicacion(idWS, "MENSAJES_NO_COMPRENSIBLES",
+                    "Imposible conectar con WS " + idWS + ". Mensajes no comprensibles. (" + e.getMessage() + ")");
+            return null;
+        }
+
+        //4) ¿Habla de la WS cuya clave lo ha descifrado? En solicitarRiego, además, tiene que ser MANUAL
+        String[] partes = texto.split("#", -1);
+        String idEnMensaje;
+        if(topic.equals(Topics.SOLICITAR_RIEGO)){
+            idEnMensaje = partes.length > 2 && partes[1].equals("MANUAL") ? partes[2] : null;
+        } else {
+            idEnMensaje = partes.length > 1 ? partes[1] : null;
+        }
+        if(!idWS.equals(idEnMensaje)){
+            log("Mensaje de " + idWS + " en " + topic + " que habla de otra estación o no es MANUAL: rechazado");
+            auditoria.registrar(idWS, est.getIp(), Auditoria.Accion.ERROR, Auditoria.Resultado.KO,
+                    "Mensaje cifrado con la clave de " + idWS + " en " + topic + " que no es suyo (código "
+                    + partes[0] + "): rechazado");
+            return null;
+        }
+
+        comunicacionCorrecta(idWS);
+        return texto;
+    }
+
+    /**
+     * Hay un problema de comunicación con una WS. Solo se avisa (log, panel y auditoría) si es
+     * distinto del que ya tenía: un Engine con la clave mal envía telemetría cada segundo y no
+     * queremos un aviso por segundo.
+     */
+    private void problemaComunicacion(String idWS, String tipo, String texto){
+        String anterior = problemasWS.put(idWS, tipo);
+        if(tipo.equals(anterior)){
+            return;
+        }
+        log(texto);
+        Estacion est = registro.getEstacion(idWS);
+        if(tipo.equals("MENSAJES_NO_COMPRENSIBLES")){
+            registro.marcarError(idWS, tipo);
+            auditoria.registrar(idWS, est != null ? est.getIp() : null, Auditoria.Accion.ERROR_DESCIFRADO,
+                    Auditoria.Resultado.ERROR, texto);
+        } else {
+            auditoria.registrar(idWS, est != null ? est.getIp() : null, Auditoria.Accion.ERROR_DESCIFRADO,
+                    Auditoria.Resultado.KO, texto);
+        }
+    }
+
+    /**
+     * Ha llegado un mensaje de la WS que se ha podido descifrar. Si antes había un problema, se
+     * avisa de que se ha arreglado (diseño §7: "comunicación restablecida").
+     */
+    private void comunicacionCorrecta(String idWS){
+        String anterior = problemasWS.remove(idWS);
+        if(anterior == null){
+            return;
+        }
+        log("WS " + idWS + ": comunicación restablecida");
+        registro.marcarError(idWS, null);
+        Estacion est = registro.getEstacion(idWS);
+        auditoria.registrar(idWS, est != null ? est.getIp() : null, Auditoria.Accion.ERROR_DESCIFRADO,
+                Auditoria.Resultado.INFO, "Comunicación restablecida (antes: " + anterior + ")");
+    }
+
+    /**
+     * SOLICITUD#solicitante#idWS#duracion[#ipFO]
+     *   solicitante = FO-xx (en claro, con su IP desde la R2), MANUAL (cifrado) o CENTRAL (interna)
+     * Se aceptan 4 campos (un FO de la R1, MANUAL o CENTRAL) o 5 (un FO con su IP).
      */
     private void procesarSolicitudRiego(String mensaje, long timestamp){
         String[] partes = mensaje.split("#", -1);
-        if(partes.length != 4 || !partes[0].equals("SOLICITUD")){
+        if((partes.length != 4 && partes.length != 5) || !partes[0].equals("SOLICITUD")
+                || (partes.length == 5 && !esIdFO(partes[1]))){
             log("SOLICITUD con formato incorrecto, descartada: '" + mensaje + "'");
             auditarDescartado(Topics.SOLICITAR_RIEGO, mensaje, "formato incorrecto");
             return;
         }
         String solicitante = partes[1];
         String idWS = partes[2];
+        //IP del FO: Kafka no dice quién publica, así que el FO la pone en el mensaje (D10).
+        //La valida Auditoria (si no parece una IP, no se guarda)
+        if(partes.length == 5){
+            ipsFO.put(solicitante, partes[4]);
+        }
         log("Solicitud de riego de " + solicitante + " para " + idWS + " (" + partes[3] + " s)");
         auditoria.registrar(actorDe(solicitante, idWS), ipDe(solicitante, idWS), Auditoria.Accion.SOLICITUD_RIEGO,
                 Auditoria.Resultado.INFO, "Pide regar " + idWS + " durante " + partes[3] + " s"
@@ -195,10 +385,16 @@ public class KafkaCentralManager {
             return;
         }
 
-        //Todo correcto: reservar la WS, enviar la orden y esperar su INICIO
+        //Todo correcto: reservar la WS, enviar la orden (cifrada) y esperar su INICIO
         regandoOperarios.put(idWS, solicitante);
         pendientesInicio.add(idWS);
-        publicarEvento(Topics.ORDENES_RIEGO, idWS, "INICIAR#" + idWS + "#" + solicitante + "#" + duracion);
+        if(!publicarOrden(idWS, "INICIAR#" + idWS + "#" + solicitante + "#" + duracion)){
+            //Sin clave no se le puede ordenar nada: se deniega ya, sin esperar los 5 s
+            pendientesInicio.remove(idWS);
+            regandoOperarios.remove(idWS);
+            paso(solicitante, idWS, "DENEGADA", "No hay comunicación segura con la estación");
+            return;
+        }
         paso(solicitante, idWS, "ESPERANDO_WS", "");
 
         scheduler.schedule(()->{
@@ -254,7 +450,7 @@ public class KafkaCentralManager {
         //Llega tarde (ya se denegó por timeout) o nadie lo pidió: la Central manda parar
         if(!pendientesInicio.remove(idWS) || solicitante == null){
             log("INICIO inesperado de " + idWS + ": se ordena PARAR");
-            publicarEvento(Topics.ORDENES_RIEGO, idWS, "PARAR#" + idWS + "#CENTRAL");
+            publicarOrden(idWS, "PARAR#" + idWS + "#CENTRAL");
             auditoria.registrar(idWS, ipDe(idWS), Auditoria.Accion.INICIO_RIEGO, Auditoria.Resultado.KO,
                     "INICIO que nadie ha pedido o que llega tarde: se ordena PARAR");
             return;
@@ -263,7 +459,7 @@ public class KafkaCentralManager {
         if(!registro.iniciarRiego(idWS, solicitante)){
             log(idWS + " ya no está disponible al confirmar el inicio: se ordena PARAR");
             regandoOperarios.remove(idWS);
-            publicarEvento(Topics.ORDENES_RIEGO, idWS, "PARAR#" + idWS + "#CENTRAL");
+            publicarOrden(idWS, "PARAR#" + idWS + "#CENTRAL");
             paso(solicitante, idWS, "DENEGADA", "La estación ha dejado de estar disponible");
             return;
         }
@@ -365,7 +561,7 @@ public class KafkaCentralManager {
         if(solicitante == null){
             return;
         }
-        publicarEvento(Topics.ORDENES_RIEGO, idWS, "PARAR#" + idWS + "#FUGA");
+        publicarOrden(idWS, "PARAR#" + idWS + "#FUGA");
         if(pendientesInicio.remove(idWS)){
             regandoOperarios.remove(idWS);
             paso(solicitante, idWS, "DENEGADA", "La estación tiene una fuga");
@@ -483,11 +679,21 @@ public class KafkaCentralManager {
     }
 
     /**
-     * IP para la auditoría de un riego. Si lo pidió la propia estación, la de su Monitor.
-     * Si lo pidió un FO, Kafka no dice desde dónde: el FO la meterá en el mensaje (bloque 6).
+     * IP para la auditoría de un riego: la del FO (la que puso en su SOLICITUD), la del Monitor de
+     * la estación si lo pidió ella misma (MANUAL), o ninguna si lo pidió la Central.
      */
     private String ipDe(String solicitante, String idWS){
-        return "MANUAL".equals(solicitante) ? ipDe(idWS) : null;
+        if("MANUAL".equals(solicitante)){
+            return ipDe(idWS);
+        }
+        return esIdFO(solicitante) ? ipsFO.get(solicitante) : null;
+    }
+
+    /**
+     * ¿Es un id de operario (FO-01, FO-12...)?
+     */
+    private static boolean esIdFO(String id){
+        return id != null && id.matches("FO-\\d+");
     }
 
     /**

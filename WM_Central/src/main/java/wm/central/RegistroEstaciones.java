@@ -1,6 +1,5 @@
 package wm.central;
 
-import wm.common.kafka.Topics;
 import wm.common.protocol.EstadoWS;
 import wm.common.security.Cifrado;
 
@@ -73,7 +72,12 @@ public class RegistroEstaciones {
             idsRegistrados.add(datos.id());
             Estacion est = estaciones.get(datos.id());
             if (est == null) {
-                estaciones.put(datos.id(), new Estacion(datos.id(), datos.ubicacion(), datos.fueraServicio()));
+                est = new Estacion(datos.id(), datos.ubicacion(), datos.fueraServicio());
+                //Su clave de la BD (D12), solo al crearla: tras un reinicio de la Central, el Engine
+                //puede estar regando y enviando por Kafka antes de que su Monitor vuelva a hacer AUTH.
+                //Después la clave solo la cambian conectar() (AUTH/REAUTH) y la revocación
+                est.setClaveAes(datos.claveAes());
+                estaciones.put(datos.id(), est);
                 log(datos.id(), "registrada (" + datos.ubicacion() + ")" + (datos.fueraServicio() ? ", bloqueada" : ""));
             } else if (!est.isConectada() && !est.getUbicacion().equals(datos.ubicacion())) {
                 log(datos.id(), "ubicación actualizada: '" + est.getUbicacion() + "' -> '" + datos.ubicacion() + "'");
@@ -169,6 +173,17 @@ public class RegistroEstaciones {
     }
 
     /**
+     * Anota (o borra, con null) un problema de comunicación por Kafka con la WS, p. ej.
+     * MENSAJES_NO_COMPRENSIBLES. Lo decide KafkaCentralManager; aquí solo se guarda para mostrarlo.
+     */
+    public void marcarError(String id, String error) {
+        Estacion est = estaciones.get(id);
+        if (est != null) {
+            est.setError(error);
+        }
+    }
+
+    /**
      * El Monitor avisa de una fuga (su Engine responde KO o no responde).
      * Si estaba regando: PARAR#id#FUGA a la WS y aviso FUGA al operario (lo hace el gestor Kafka).
      */
@@ -227,8 +242,8 @@ public class RegistroEstaciones {
                 id + " bloqueada desde la Central (estado: " + est.getEstado() + ")");
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
-            //Protocolo: BLOQUEAR#<idWS>
-            k.publicarEvento(Topics.ORDENES_RIEGO, id, "BLOQUEAR#" + id);
+            //Protocolo: BLOQUEAR#<idWS>, cifrado con la clave de la WS
+            k.publicarOrden(id, "BLOQUEAR#" + id);
         }
         if (est.isConectada() && est.getEstado() != EstadoWS.FUGA) {
             cambiarEstado(est, EstadoWS.FUERA_SERVICIO);
@@ -251,8 +266,8 @@ public class RegistroEstaciones {
                 id + " activada desde la Central (estado: " + est.getEstado() + ")");
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
-            //Protocolo: ACTIVAR#<idWS>
-            k.publicarEvento(Topics.ORDENES_RIEGO, id, "ACTIVAR#" + id);
+            //Protocolo: ACTIVAR#<idWS>, cifrado con la clave de la WS
+            k.publicarOrden(id, "ACTIVAR#" + id);
         }
         if (est.getEstado() == EstadoWS.FUERA_SERVICIO) {
             cambiarEstado(est, EstadoWS.DISPONIBLE);

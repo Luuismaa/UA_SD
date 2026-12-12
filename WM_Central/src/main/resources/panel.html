@@ -138,7 +138,7 @@
       <tr class="${e.estado}">
         <td><b>${escapar(e.id)}</b></td>
         <td>${escapar(e.ubicacion)}</td>
-        <td><b>${NOMBRES[e.estado]}</b>${e.bloqueada && e.estado !== 'FUERA_SERVICIO' ? ' (bloqueada)' : ''}</td>
+        <td><b>${NOMBRES[e.estado]}</b>${e.bloqueada && e.estado !== 'FUERA_SERVICIO' ? ' (bloqueada)' : ''}${e.error ? '<br>⚠ ' + escapar(e.error) : ''}</td>
         <td class="num">${e.estado === 'REGANDO' ? e.caudal.toFixed(1) : '–'}</td>
         <td class="num">${e.volumen.toFixed(1)}</td>
         <td>${escapar(e.operario) || '–'}</td>

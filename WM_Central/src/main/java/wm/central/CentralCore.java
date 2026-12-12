@@ -143,8 +143,9 @@ public class CentralCore {
 
     /**
      * Riego ordenado desde la Central (punto 11): SOLICITUD#CENTRAL#idWS#duracion.
-     * Pasa por la misma validación que la petición de un operario.
-     * @return false si Kafka todavía no está disponible
+     * Pasa por la misma validación que la petición de un operario, pero ya no viaja por Kafka
+     * (en claro cualquiera podría imitarla): va directa al gestor Kafka (solicitarDesdeCentral).
+     * @return false si Kafka todavía no está disponible (sin Kafka no se puede ordenar a la WS)
      */
     public boolean solicitarRiego(String idWS, int duracionS) {
         KafkaCentralManager k = kafkaManager;
@@ -152,7 +153,7 @@ public class CentralCore {
             return false;
         }
         log("Riego solicitado desde la Central en " + idWS + " (" + duracionS + " s)");
-        k.publicarEvento(Topics.SOLICITAR_RIEGO, idWS, "SOLICITUD#CENTRAL#" + idWS + "#" + duracionS);
+        k.solicitarDesdeCentral(idWS, duracionS);
         return true;
     }
 

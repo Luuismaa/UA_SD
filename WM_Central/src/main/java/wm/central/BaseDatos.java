@@ -35,7 +35,14 @@ public class BaseDatos {
     /**
      * Datos de una estación tal y como están guardados en la BD.
      */
-    public record DatosEstacion(String id, String ubicacion, boolean fueraServicio) { }
+    public record DatosEstacion(String id, String ubicacion, boolean fueraServicio, String claveAes) {
+        //Sin la clave: un record la imprimiría si alguien lo escribe en el log
+        @Override
+        public String toString() {
+            return "DatosEstacion[id=" + id + ", ubicacion=" + ubicacion + ", fueraServicio=" + fueraServicio
+                 + ", conClave=" + (claveAes != null) + "]";
+        }
+    }
 
     /**
      * Credenciales de una estación (las usa el AUTH de la Central).
@@ -289,10 +296,11 @@ public class BaseDatos {
     public synchronized List<DatosEstacion> cargarEstacionesRegistradas() throws SQLException {
         List<DatosEstacion> lista = new ArrayList<>();
         try (PreparedStatement ps = con.prepareStatement(
-                "SELECT id, ubicacion, fuera_servicio FROM estacion WHERE registrada = 1 ORDER BY id");
+                "SELECT id, ubicacion, fuera_servicio, clave_aes FROM estacion WHERE registrada = 1 ORDER BY id");
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                lista.add(new DatosEstacion(rs.getString("id"), rs.getString("ubicacion"), rs.getInt("fuera_servicio") == 1));
+                lista.add(new DatosEstacion(rs.getString("id"), rs.getString("ubicacion"),
+                        rs.getInt("fuera_servicio") == 1, rs.getString("clave_aes")));
             }
         }
         return lista;

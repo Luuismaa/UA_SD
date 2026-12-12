@@ -81,6 +81,7 @@ public class PanelWeb {
                 .append(",\"volumen\":").append(String.format(Locale.ROOT, "%.1f", est.getVolumen()))
                 .append(",\"operario\":").append(texto(est.getOperario() != null ? est.getOperario() : ""))
                 .append(",\"bloqueada\":").append(est.isBloqueada())
+                .append(",\"error\":").append(texto(est.getError() != null ? est.getError() : ""))
                 .append('}');
         }
         json.append("],\"eventos\":[");

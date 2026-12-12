@@ -52,11 +52,11 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 **Hecho cuando:** con una WS dada de alta, el `AUTH` correcto recibe la clave, y un token malo, caducado o de una WS no registrada recibe su `AUTH_KO`.
 
 ### Bloque 6. Cifrado en Kafka (1 h 30 min) 🔴
-- [ ] `ordenesRiego`: cifrar con la clave de la WS. Si no tiene clave, no se envía y se registra.
-- [ ] Al consumir, aplicar las reglas de §7: `ENC#` obligatorio en `inicioRiego`, `estadoRiegoWS` y `finRiego`; en `solicitarRiego`, `MANUAL` cifrado o un FO en claro.
-- [ ] Si falla el descifrado: `estado_ws.error`, el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."* y la auditoría, **solo al cambiar de estado**. Al recuperarse: *"comunicación restablecida"*.
-- [ ] WM_FO: añadir su IP a `SOLICITUD` (§7). La Central acepta 4 o 5 campos.
-- [ ] Auditar `SOLICITUD_RIEGO` (con la IP del FO), `RIEGO_AUTORIZADO` / `DENEGADO`, `INICIO`, `FIN` y `FUGA`.
+- [x] `ordenesRiego`: cifrar con la clave de la WS. Si no tiene clave, no se envía y se registra.
+- [x] Al consumir, aplicar las reglas de §7: `ENC#` obligatorio en `inicioRiego`, `estadoRiegoWS` y `finRiego`; en `solicitarRiego`, `MANUAL` cifrado o un FO en claro.
+- [x] Si falla el descifrado: `estado_ws.error`, el mensaje *"Imposible conectar con WS X. Mensajes no comprensibles."* y la auditoría, **solo al cambiar de estado**. Al recuperarse: *"comunicación restablecida"*. (De momento el error vive en memoria y sale en el panel; se escribe en `estado_ws` en el bloque 8.)
+- [x] WM_FO: añadir su IP a `SOLICITUD` (§7). La Central acepta 4 o 5 campos.
+- [x] Auditar `SOLICITUD_RIEGO` (con la IP del FO), `RIEGO_AUTORIZADO` / `DENEGADO`, `INICIO`, `FIN` y `FUGA`.
 
 ### Bloque 7. Causas de fuera de servicio y revocación (1 h 30 min) 🔴
 - [ ] `Estacion`: conjunto de causas (`MANUAL`, `CLIMA`, `REVOCADA`). Está FUERA_SERVICIO si hay alguna. `activar` solo quita `MANUAL`.
