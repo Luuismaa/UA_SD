@@ -34,6 +34,15 @@ public class Estacion {
     //quien los envía, pero el Engine está en el mismo PC que su Monitor. Se queda la última conocida
     private volatile String ip = null;
 
+    //Clave AES-256 de esta WS (Base64), la de la BD (D12). Se queda en memoria aunque el Monitor
+    //se desconecte: el Engine puede seguir regando y la Central tiene que descifrar su FIN (bloque 6).
+    //No tiene getter público ni sale en toString(): es un secreto
+    private volatile String claveAes = null;
+
+    //Conexión del Monitor mientras está autenticado (null si no lo está). Permite que otro hilo
+    //lo eche: baja en el Registry o revocación
+    private volatile Sesion sesion = null;
+
     public Estacion(String id, String ubicacion, boolean bloqueada) {
         this.id = id;
         this.ubicacion = ubicacion;
@@ -76,10 +85,27 @@ public class Estacion {
         return ip;
     }
 
+    //De paquete: solo la usan las clases de la Central (descifrar y cifrar mensajes de esta WS)
+    String getClaveAes() {
+        return claveAes;
+    }
+
+    Sesion getSesion() {
+        return sesion;
+    }
+
     //Setters de paquete: solo los usa RegistroEstaciones
 
     void setIp(String ip) {
         this.ip = ip;
+    }
+
+    void setClaveAes(String claveAes) {
+        this.claveAes = claveAes;
+    }
+
+    void setSesion(Sesion sesion) {
+        this.sesion = sesion;
     }
 
     void setUbicacion(String ubicacion) {

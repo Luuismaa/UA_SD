@@ -42,8 +42,8 @@ public class BaseDatos {
      * toString() está sobrescrito para que, si alguien imprime un objeto de estos en el log,
      * no aparezcan ni el hash del token ni la clave AES (un record los mostraría todos).
      */
-    public record Credenciales(String id, String ubicacion, boolean registrada, String tokenHash,
-                               String tokenExpira, String claveAes, boolean revocada) {
+    public record Credenciales(String id, String ubicacion, boolean fueraServicio, boolean registrada,
+                               String tokenHash, String tokenExpira, String claveAes, boolean revocada) {
         @Override
         public String toString() {
             return "Credenciales[id=" + id + ", registrada=" + registrada + ", tokenExpira=" + tokenExpira
@@ -307,7 +307,7 @@ public class BaseDatos {
      */
     public synchronized Credenciales leerCredenciales(String id) throws SQLException {
         try (PreparedStatement ps = con.prepareStatement(
-                "SELECT id, ubicacion, registrada, token_hash, token_expira, clave_aes, revocada "
+                "SELECT id, ubicacion, fuera_servicio, registrada, token_hash, token_expira, clave_aes, revocada "
               + "FROM estacion WHERE id = ?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
@@ -315,7 +315,7 @@ public class BaseDatos {
                     return null;
                 }
                 return new Credenciales(rs.getString("id"), rs.getString("ubicacion"),
-                        rs.getInt("registrada") == 1, rs.getString("token_hash"),
+                        rs.getInt("fuera_servicio") == 1, rs.getInt("registrada") == 1, rs.getString("token_hash"),
                         rs.getString("token_expira"), rs.getString("clave_aes"),
                         rs.getInt("revocada") == 1);
             }
@@ -395,19 +395,6 @@ public class BaseDatos {
         } catch (SQLException e) {
             error("comprobar el operario " + id, e);
             return false;
-        }
-    }
-
-    /**
-     * Guarda la nueva ubicación que ha enviado una WS en su AUTH.
-     */
-    public synchronized void actualizarUbicacion(String id, String ubicacion) {
-        try (PreparedStatement ps = con.prepareStatement("UPDATE estacion SET ubicacion = ? WHERE id = ?")) {
-            ps.setString(1, ubicacion);
-            ps.setString(2, id);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            error("actualizar la ubicación de " + id, e);
         }
     }
 

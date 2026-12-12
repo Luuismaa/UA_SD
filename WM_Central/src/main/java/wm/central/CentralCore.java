@@ -132,7 +132,7 @@ public class CentralCore {
 
     private void iniciarSockets() {
         //Con contextoTLS, los Monitors se conectan por TLS (autenticación del servidor y canal cifrado)
-        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro, auditoria), contextoTLS);
+        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro, bd, auditoria), contextoTLS);
         try {
             servidor.startServer(puertoEscucha);
         } catch (IOException e) {

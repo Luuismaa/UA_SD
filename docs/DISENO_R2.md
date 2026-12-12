@@ -165,6 +165,11 @@ Igual que en la R1 (ENQ/ACK, tramas, latido cada 1 s, timeout de 3 s), con estos
 
 **`REAUTH` desde el menú:** el Monitor cierra su conexión actual (EOT), abre una nueva y envía `REAUTH`.
 
+**Además (bloque 5):**
+- Si la Central tiene un fallo interno durante el AUTH (p. ej. la BD no responde), **no envía `AUTH_KO`**: cierra la conexión. El Monitor lo trata como "Central no disponible" y reintenta.
+- Si la WS se da de baja en el Registry con el Monitor conectado, la Central **cierra la conexión** (≤ 2 s). Al reconectar, el Monitor recibe `AUTH_KO#...#NO_REGISTRADA`.
+- Un mensaje que no se puede descifrar se ignora (no cuenta su contenido, pero sí como latido) y se audita `ERROR_DESCIFRADO` una vez al empezar y otra al arreglarse.
+
 ---
 
 ## 6. Socket Monitor ↔ Engine (local, sin TLS)

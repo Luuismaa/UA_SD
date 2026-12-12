@@ -43,11 +43,11 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [x] Clase `Auditoria.registrar(actor, ip, accion, resultado, descripcion)`: hace un INSERT y saca una línea por consola. **Nunca lanza excepciones** y nunca recibe secretos.
 
 ### Bloque 5. `AUTH` y `REAUTH` con token (1 h 30 min) 🔴
-- [ ] `ManejadorMonitor`: aceptar `AUTH#id#token` y `REAUTH#id#token`, con las comprobaciones de §5 en orden.
-- [ ] Reutilizar la clave si ya existe (D12) o generar una nueva → `AUTH_OK#id#clave`. Rechazos con `AUTH_KO#id#motivo`.
-- [ ] La ubicación se lee de la BD (ya no viene en el `AUTH`). Si la WS se registró después de arrancar la Central, se carga en ese momento.
-- [ ] Después del AUTH, todos los mensajes van con `ENC#`: descifrar `LATIDO`, `FUGA`, `FUGA_RESUELTA` y `CLAVE_OK`.
-- [ ] Guardar la IP del Monitor y auditar cada AUTH (OK y KO) con la IP.
+- [x] `ManejadorMonitor`: aceptar `AUTH#id#token` y `REAUTH#id#token`, con las comprobaciones de §5 en orden.
+- [x] Reutilizar la clave si ya existe (D12) o generar una nueva → `AUTH_OK#id#clave`. Rechazos con `AUTH_KO#id#motivo`.
+- [x] La ubicación se lee de la BD (ya no viene en el `AUTH`). Si la WS se registró después de arrancar la Central, se carga en ese momento.
+- [x] Después del AUTH, todos los mensajes van con `ENC#`: descifrar `LATIDO`, `FUGA`, `FUGA_RESUELTA` y `CLAVE_OK`.
+- [x] Guardar la IP del Monitor y auditar cada AUTH (OK y KO) con la IP.
 
 **Hecho cuando:** con una WS dada de alta, el `AUTH` correcto recibe la clave, y un token malo, caducado o de una WS no registrada recibe su `AUTH_KO`.
 
