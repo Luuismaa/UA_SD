@@ -13,3 +13,8 @@ target/
 Practica_SD2627_WaterManagement_Release2.pdf
 WM_Registry/node_modules/
 WM_Registry/certs
+
+#Certificados y claves TLS: nunca en Git (se generan con scripts/ y se montan en los contenedores)
+certs/
+*.p12
+*.jks

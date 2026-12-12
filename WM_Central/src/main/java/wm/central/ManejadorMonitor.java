@@ -10,6 +10,8 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.time.LocalTime;
 
+import javax.net.ssl.SSLException;
+
 /**
  * Conversación de la Central con UN Monitor de estación.
  * El SocketServer ejecuta atender() en un hilo propio por cada Monitor que se conecta.
@@ -111,6 +113,10 @@ public class ManejadorMonitor implements ManejadorConexion {
             log(idWS != null ? idWS : origen, "sin mensajes durante " + (TIMEOUT_LATIDO_MS / 1000) + " s, se da por caída");
         } catch (EOFException e) {
             log(idWS != null ? idWS : origen, "conexión cerrada sin despedirse (posible caída del Monitor)");
+        } catch (SSLException e) {
+            //Va antes que IOException porque es una subclase suya. Normalmente: un cliente sin TLS
+            //o que no confía en nuestro certificado. No llega a enviarse ni un mensaje.
+            log(idWS != null ? idWS : origen, "handshake TLS fallido (¿cliente sin TLS o sin nuestro certificado?): " + e.getMessage());
         } catch (IOException e) {
             log(idWS != null ? idWS : origen, "error de comunicación: " + e.getMessage());
         } finally {

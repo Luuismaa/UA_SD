@@ -12,6 +12,8 @@ import wm.common.kafka.KafkaAdmin;
 import wm.common.kafka.Topics;
 import wm.common.network.SocketServer;
 
+import javax.net.ssl.SSLContext;
+
 /**
  * Lógica de la Central, separada de cualquier interfaz: BD, registro de estaciones, Kafka y
  * servidor de sockets. Funciona igual con ventana (en un PC) que sin pantalla (en Railway/Docker),
@@ -29,6 +31,8 @@ public class CentralCore {
     private final String rutaDB;
     //Puerto del panel web (http://IP:puertoWeb)
     private final int puertoWeb;
+    //Configuración TLS del servidor de sockets (keystore). null = sin TLS, solo para desarrollo
+    private final SSLContext contextoTLS;
 
     private final BaseDatos bd;
     private final RegistroEstaciones registro;
@@ -42,11 +46,12 @@ public class CentralCore {
     //Nº de intento de conexión con Kafka (solo para mostrarlo en el log)
     private int intentosKafka = 0;
 
-    public CentralCore(int puertoEscucha, String broker, String rutaDB, int puertoWeb) {
+    public CentralCore(int puertoEscucha, String broker, String rutaDB, int puertoWeb, SSLContext contextoTLS) {
         this.puertoEscucha = puertoEscucha;
         this.broker = broker;
         this.rutaDB = rutaDB;
         this.puertoWeb = puertoWeb;
+        this.contextoTLS = contextoTLS;
         this.bd = new BaseDatos(rutaDB);
         this.registro = new RegistroEstaciones(bd);
     }
@@ -103,7 +108,8 @@ public class CentralCore {
     }
 
     private void iniciarSockets() {
-        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro));
+        //Con contextoTLS, los Monitors se conectan por TLS (autenticación del servidor y canal cifrado)
+        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro), contextoTLS);
         try {
             servidor.startServer(puertoEscucha);
         } catch (IOException e) {

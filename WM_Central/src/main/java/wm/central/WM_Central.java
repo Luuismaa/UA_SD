@@ -8,6 +8,9 @@ import java.sql.SQLException;
 import java.util.Locale;
 
 import wm.common.protocol.EstadoWS;
+import wm.common.security.ConfiguracionTLS;
+
+import javax.net.ssl.SSLContext;
 
 /**
  * Punto de entrada de la Central y su ventana de escritorio (Swing).
@@ -210,13 +213,40 @@ public class WM_Central extends JFrame {
             }
 			try	{
 				int puertoWeb = args.length == 4 ? Integer.parseInt(args[3]) : PUERTO_WEB_POR_DEFECTO;
-				return new CentralCore(Integer.parseInt(args[0]), args[1], args[2], puertoWeb);
+				return new CentralCore(Integer.parseInt(args[0]), args[1], args[2], puertoWeb, cargarTLS());
 			} catch (NumberFormatException ex) {
 				System.err.println("ERR: los puertos deben ser números. " + uso);
 				System.exit(1);
 				return null; //Nunca se llega aquí: System.exit termina el programa
 			}
         }
+
+		/**
+		 * Carga el keystore de la Central desde las variables KEYSTORE_PATH y KEYSTORE_PASSWORD
+		 * (la contraseña nunca va en el código ni en los argumentos: los argumentos se ven con "ps").
+		 *
+		 * - Variable no definida: se arranca SIN TLS, con un aviso muy visible (solo para desarrollo
+		 *   en local). En Docker siempre está definida (ver Dockerfile).
+		 * - Variable definida pero el fichero o la contraseña fallan: la Central NO arranca. Mejor no
+		 *   arrancar que arrancar sin la seguridad que se ha pedido.
+		 */
+		private static SSLContext cargarTLS() {
+			try {
+				SSLContext contexto = ConfiguracionTLS.servidorDesdeEntorno();
+				if (contexto == null) {
+					System.err.println("[TLS] ATENCIÓN: " + ConfiguracionTLS.ENV_KEYSTORE + " no está definida. "
+							+ "Sockets SIN TLS: solo para desarrollo en local.");
+				} else {
+					System.out.println("[TLS] Keystore cargado: los Monitors se conectarán por TLS 1.3");
+				}
+				return contexto;
+			} catch (Exception e) {
+				System.err.println("[TLS] No se puede cargar el keystore (" + System.getenv(ConfiguracionTLS.ENV_KEYSTORE)
+						+ "): " + e.getMessage());
+				System.exit(1);
+				return null; //Nunca se llega aquí
+			}
+		}
 
 		//MAIN
 	    public static void main(String[] args) {
