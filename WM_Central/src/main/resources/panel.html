@@ -29,6 +29,9 @@
   .b-regar { background: #2e7d32; }
   .b-bloquear { background: #e67e22; }
   .b-activar { background: #1d6fb8; }
+  .b-revocar { background: #7b2cbf; }
+  button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+  .causas { font-size: 12px; font-weight: normal; }
   #mensaje { font-size: 14px; margin-left: 8px; }
 
   /* Tabla de estaciones */
@@ -102,6 +105,9 @@
     DESCONECTADA: 'Desconectada'
   };
 
+  // Por qué está fuera de servicio (D11): el estado solo dice FUERA_SERVICIO
+  const CAUSAS = { MANUAL: 'bloqueada', CLIMA: 'alerta meteorológica', REVOCADA: 'claves revocadas' };
+
   // Los textos (p. ej. la ubicación) llegan desde las estaciones: se escapan para que
   // nadie pueda colar HTML en el panel
   function escapar(texto) {
@@ -138,7 +144,7 @@
       <tr class="${e.estado}">
         <td><b>${escapar(e.id)}</b></td>
         <td>${escapar(e.ubicacion)}</td>
-        <td><b>${NOMBRES[e.estado]}</b>${e.bloqueada && e.estado !== 'FUERA_SERVICIO' ? ' (bloqueada)' : ''}</td>
+        <td><b>${NOMBRES[e.estado]}</b>${e.causas.length ? '<br><span class="causas">' + e.causas.map(c => CAUSAS[c] || escapar(c)).join(' · ') + '</span>' : ''}${e.error ? '<br>⚠ ' + escapar(e.error) : ''}</td>
         <td class="num">${e.estado === 'REGANDO' ? e.caudal.toFixed(1) : '–'}</td>
         <td class="num">${e.volumen.toFixed(1)}</td>
         <td>${escapar(e.operario) || '–'}</td>
@@ -146,6 +152,7 @@
           <button class="b-regar" onclick="accion('iniciar', '${escapar(e.id)}')">Regar</button>
           <button class="b-bloquear" onclick="accion('bloquear', '${escapar(e.id)}')">Bloquear</button>
           <button class="b-activar" onclick="accion('activar', '${escapar(e.id)}')">Activar</button>
+          <button class="b-revocar" onclick="accion('revocar', '${escapar(e.id)}')" ${e.revocada ? 'disabled title="Ya revocada: espera un REAUTH desde su menú"' : ''}>Revocar claves</button>
         </td>
       </tr>`).join('');
 
@@ -159,6 +166,7 @@
   // Envía una orden del punto 11 a una estación o a TODAS
   async function accion(tipo, id) {
     if (id === 'TODAS' && !confirm('¿Seguro que quieres ' + tipo + ' TODAS las estaciones?')) return;
+    if (tipo === 'revocar' && !confirm('¿Revocar las claves de ' + id + '? Quedará fuera de servicio hasta que su operario haga REAUTH desde el menú del Monitor.')) return;
     const cuerpo = new URLSearchParams({ accion: tipo, id: id, duracion: document.getElementById('duracion').value });
     const mensaje = document.getElementById('mensaje');
     try {

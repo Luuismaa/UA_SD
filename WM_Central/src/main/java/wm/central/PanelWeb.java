@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
  *   GET  /             -> la página (panel.html, dentro del jar)
  *   GET  /api/estado   -> estado de todas las WS + últimos eventos, en JSON (la página lo pide cada segundo)
  *   POST /api/accion   -> accion=iniciar|bloquear|activar, id=WS-03|TODAS, duracion=60
+ *                         accion=revocar, id=WS-03 (de una en una: no se ofrece para TODAS)
  */
 public class PanelWeb {
 
@@ -81,6 +82,9 @@ public class PanelWeb {
                 .append(",\"volumen\":").append(String.format(Locale.ROOT, "%.1f", est.getVolumen()))
                 .append(",\"operario\":").append(texto(est.getOperario() != null ? est.getOperario() : ""))
                 .append(",\"bloqueada\":").append(est.isBloqueada())
+                .append(",\"revocada\":").append(est.isRevocada())
+                .append(",\"causas\":").append(lista(est.getCausas()))
+                .append(",\"error\":").append(texto(est.getError() != null ? est.getError() : ""))
                 .append('}');
         }
         json.append("],\"eventos\":[");
@@ -146,11 +150,41 @@ public class PanelWeb {
                 responderJson(ex, true, "Bloqueo enviado a " + nombre(id));
             }
             case "activar" -> {
-                objetivo.forEach(est -> central.activar(est.getId()));
-                responderJson(ex, true, "Activación enviada a " + nombre(id));
+                if (objetivo.size() == 1) {
+                    //Una sola: se dice si ha quedado disponible o por qué sigue fuera de servicio
+                    RegistroEstaciones.ResultadoAccion r = central.activar(objetivo.get(0).getId());
+                    responderJson(ex, r.ok(), r.mensaje());
+                    return;
+                }
+                long siguenFuera = objetivo.stream().filter(est -> !central.activar(est.getId()).ok()).count();
+                responderJson(ex, true, "Activación enviada a " + nombre(id)
+                        + (siguenFuera > 0 ? " (" + siguenFuera + " siguen fuera de servicio por otra causa)" : ""));
+            }
+            case "revocar" -> {
+                //Es una medida de seguridad sobre UNA estación concreta: no se ofrece para todas
+                if (id.equals("TODAS")) {
+                    responderJson(ex, false, "Las claves se revocan de una en una");
+                    return;
+                }
+                RegistroEstaciones.ResultadoAccion r = central.revocar(id);
+                responderJson(ex, r.ok(), r.mensaje());
             }
             default -> responderJson(ex, false, "Acción desconocida: " + accion);
         }
+    }
+
+    /**
+     * ["MANUAL","REVOCADA"]: los nombres de las causas de fuera de servicio, como array JSON.
+     */
+    private static String lista(java.util.Set<Estacion.Causa> causas) {
+        StringBuilder sb = new StringBuilder("[");
+        for (Estacion.Causa causa : causas) {
+            if (sb.length() > 1) {
+                sb.append(',');
+            }
+            sb.append(texto(causa.name()));
+        }
+        return sb.append(']').toString();
     }
 
     private static String nombre(String id) {
