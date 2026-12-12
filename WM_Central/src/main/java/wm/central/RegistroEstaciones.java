@@ -36,12 +36,15 @@ public class RegistroEstaciones {
 
     //Donde se guardan los cambios que deben sobrevivir a un reinicio (ubicación y bloqueo)
     private final BaseDatos bd;
+    //Registro de auditoría: cambios de estado, fugas, bloqueos y activaciones
+    private final Auditoria auditoria;
 
     //null mientras Kafka no esté disponible: la Central sigue funcionando por sockets
     private volatile KafkaCentralManager kafkaManager;
 
-    public RegistroEstaciones(BaseDatos bd) {
+    public RegistroEstaciones(BaseDatos bd, Auditoria auditoria) {
         this.bd = bd;
+        this.auditoria = auditoria;
     }
 
     /**
@@ -91,13 +94,18 @@ public class RegistroEstaciones {
     /**
      * Intenta autenticar el Monitor de una estación (mensaje AUTH).
      * Solo se aceptan IDs registrados y que no tengan ya un Monitor conectado.
+     * @param ip IP del Monitor (la del socket): se guarda para la auditoría
      */
-    public synchronized ResultadoAuth autenticar(String id, String ubicacion) {
+    public synchronized ResultadoAuth autenticar(String id, String ubicacion, String ip) {
         Estacion est = estaciones.get(id);
         if (est == null) {
+            auditoria.registrar(id, ip, Auditoria.Accion.AUTH, Auditoria.Resultado.KO, ResultadoAuth.NO_REGISTRADA.name());
             return ResultadoAuth.NO_REGISTRADA;
         }
         if (est.isConectada()) {
+            //Otro Monitor ya está conectado con este id: puede ser un intento de suplantación
+            auditoria.registrar(id, ip, Auditoria.Accion.AUTH, Auditoria.Resultado.KO, ResultadoAuth.ID_DUPLICADO.name()
+                    + " (ya hay un Monitor conectado desde " + est.getIp() + ")");
             return ResultadoAuth.ID_DUPLICADO;
         }
         //La WS informa de su ubicación al registrarse: nos quedamos con la que envía (y en la BD)
@@ -106,6 +114,10 @@ public class RegistroEstaciones {
             est.setUbicacion(ubicacion);
             bd.actualizarUbicacion(id, ubicacion);
         }
+        //La IP va antes del cambio de estado: así el CAMBIO_ESTADO ya sale con ella en la auditoría.
+        //Y el AUTH OK se audita antes que el cambio de estado, que es lo que provoca
+        est.setIp(ip);
+        auditoria.registrar(id, ip, Auditoria.Accion.AUTH, Auditoria.Resultado.OK, "Autenticada en " + est.getUbicacion());
         est.setConectada(true);
         cambiarEstado(est, estadoOperativo(est));
         return ResultadoAuth.OK;
@@ -120,6 +132,8 @@ public class RegistroEstaciones {
         if (est == null || !est.isConectada()) {
             return;
         }
+        auditoria.registrar(id, est.getIp(), Auditoria.Accion.FUGA, Auditoria.Resultado.INFO,
+                "Fuga avisada por el Monitor (estado anterior: " + est.getEstado() + ")");
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
             k.alDetectarFuga(id);
@@ -140,6 +154,8 @@ public class RegistroEstaciones {
             log(id, "FUGA_RESUELTA ignorado: la estación no estaba en FUGA (" + est.getEstado() + ")");
             return;
         }
+        auditoria.registrar(id, est.getIp(), Auditoria.Accion.FUGA_RESUELTA, Auditoria.Resultado.INFO,
+                "El Monitor avisa de que la fuga se ha resuelto");
         //Si el Engine se cayó a mitad de riego, ese riego sigue abierto: el gestor Kafka lo cierra
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
@@ -161,6 +177,9 @@ public class RegistroEstaciones {
         }
         est.setBloqueada(true);
         bd.guardarBloqueo(id, true);
+        //Lo ordena la Central (panel o ventana): el actor es la Central y la WS va en la descripción
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.BLOQUEO, Auditoria.Resultado.OK,
+                id + " bloqueada desde la Central (estado: " + est.getEstado() + ")");
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
             //Protocolo: BLOQUEAR#<idWS>
@@ -183,6 +202,8 @@ public class RegistroEstaciones {
         }
         est.setBloqueada(false);
         bd.guardarBloqueo(id, false);
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ACTIVACION, Auditoria.Resultado.OK,
+                id + " activada desde la Central (estado: " + est.getEstado() + ")");
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
             //Protocolo: ACTIVAR#<idWS>
@@ -291,6 +312,9 @@ public class RegistroEstaciones {
         }
         est.setEstado(nuevo);
         log(est.getId(), anterior + " -> " + nuevo);
+        //Al ser el único punto donde cambia el estado, auditar aquí cubre todos los cambios
+        auditoria.registrar(est.getId(), est.getIp(), Auditoria.Accion.CAMBIO_ESTADO, Auditoria.Resultado.INFO,
+                anterior + " -> " + nuevo);
         KafkaCentralManager k = kafkaManager;
         if (k != null) {
             k.publicarEstado(est);

@@ -30,6 +30,10 @@ public class Estacion {
     private volatile double volumen = 0.0;     //L acumulados (se queda el del último riego)
     private volatile String operario = null;   //quién lo pidió: FO-xx, MANUAL o CENTRAL
 
+    //IP del Monitor (la del socket), para la auditoría: los mensajes de Kafka no traen la IP de
+    //quien los envía, pero el Engine está en el mismo PC que su Monitor. Se queda la última conocida
+    private volatile String ip = null;
+
     public Estacion(String id, String ubicacion, boolean bloqueada) {
         this.id = id;
         this.ubicacion = ubicacion;
@@ -68,7 +72,15 @@ public class Estacion {
         return operario;
     }
 
+    public String getIp() {
+        return ip;
+    }
+
     //Setters de paquete: solo los usa RegistroEstaciones
+
+    void setIp(String ip) {
+        this.ip = ip;
+    }
 
     void setUbicacion(String ubicacion) {
         this.ubicacion = ubicacion;

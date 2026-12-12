@@ -40,7 +40,7 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [ ] Avisar a Jaime: el Registry ya puede escribir en `estacion`.
 
 ### Bloque 4. Auditoría (45 min) 🔴
-- [ ] Clase `Auditoria.registrar(actor, ip, accion, resultado, descripcion)`: hace un INSERT y saca una línea por consola. **Nunca lanza excepciones** y nunca recibe secretos.
+- [x] Clase `Auditoria.registrar(actor, ip, accion, resultado, descripcion)`: hace un INSERT y saca una línea por consola. **Nunca lanza excepciones** y nunca recibe secretos.
 
 ### Bloque 5. `AUTH` y `REAUTH` con token (1 h 30 min) 🔴
 - [ ] `ManejadorMonitor`: aceptar `AUTH#id#token` y `REAUTH#id#token`, con las comprobaciones de §5 en orden.

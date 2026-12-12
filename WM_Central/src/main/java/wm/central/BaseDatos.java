@@ -364,6 +364,26 @@ public class BaseDatos {
     }
 
     /**
+     * Añade un evento a la tabla auditoria. Solo se hace INSERT: la auditoría nunca se modifica
+     * ni se borra (si se pudiera, alguien podría tapar lo que ha hecho).
+     * Lanza la excepción en vez de tragársela: la gestiona Auditoria, que es quien decide qué
+     * hacer si falla (avisar por consola y seguir).
+     */
+    public synchronized void insertarAuditoria(String fecha, String actor, String ip, String accion,
+                                               String resultado, String descripcion) throws SQLException {
+        try (PreparedStatement ps = con.prepareStatement(
+                "INSERT INTO auditoria (fecha, actor, ip, accion, resultado, descripcion) VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, fecha);
+            ps.setString(2, actor);
+            ps.setString(3, ip);
+            ps.setString(4, accion);
+            ps.setString(5, resultado);
+            ps.setString(6, descripcion);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
      * ¿Está dado de alta este operario? (para validar los FO cuando llegue Kafka)
      */
     public synchronized boolean existeOperario(String id) {

@@ -37,6 +37,8 @@ public class CentralCore {
     private final SSLContext contextoTLS;
 
     private final BaseDatos bd;
+    //Registro de auditoría: lo comparten el registro de estaciones, los Monitors y Kafka
+    private final Auditoria auditoria;
     private final RegistroEstaciones registro;
     //null hasta que Kafka está disponible (la Central atiende sockets aunque Kafka no esté)
     private volatile KafkaCentralManager kafkaManager;
@@ -55,7 +57,8 @@ public class CentralCore {
         this.puertoWeb = puertoWeb;
         this.contextoTLS = contextoTLS;
         this.bd = new BaseDatos(rutaDB);
-        this.registro = new RegistroEstaciones(bd);
+        this.auditoria = new Auditoria(bd);
+        this.registro = new RegistroEstaciones(bd, auditoria);
     }
 
     /**
@@ -65,6 +68,11 @@ public class CentralCore {
      */
     public void arrancar() throws SQLException {
         bd.inicializar();
+        //Un reinicio de la Central queda en la auditoría: sirve para explicar huecos (p. ej. durante
+        //una prueba de resiliencia) y para detectar reinicios que nadie ha pedido
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ARRANQUE, Auditoria.Resultado.INFO,
+                "WM_Central arrancada: sockets en " + puertoEscucha + (contextoTLS != null ? " con TLS" : " SIN TLS")
+                + ", Kafka en " + broker);
         //Primera carga aquí mismo: si falla, la Central no arranca (lanza SQLException)
         registro.sincronizar(bd.cargarEstacionesRegistradas());
         log(registro.getEstaciones().size() + " estaciones registradas en la BD");
@@ -104,7 +112,7 @@ public class CentralCore {
         try {
             IKafkaAdmin kafkaAdmin = new KafkaAdmin();
             kafkaAdmin.crearTopicsSiNoExisten(broker, Topics.TODOS);
-            KafkaCentralManager k = new KafkaCentralManager(broker, registro, bd);
+            KafkaCentralManager k = new KafkaCentralManager(broker, registro, bd, auditoria);
             registro.setKafkaManager(k);
             k.iniciarEscucha();
             kafkaManager = k;
@@ -124,7 +132,7 @@ public class CentralCore {
 
     private void iniciarSockets() {
         //Con contextoTLS, los Monitors se conectan por TLS (autenticación del servidor y canal cifrado)
-        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro), contextoTLS);
+        SocketServer servidor = new SocketServer(new ManejadorMonitor(registro, auditoria), contextoTLS);
         try {
             servidor.startServer(puertoEscucha);
         } catch (IOException e) {

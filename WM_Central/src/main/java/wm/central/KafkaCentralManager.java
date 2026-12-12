@@ -48,6 +48,8 @@ public class KafkaCentralManager {
     private final String broker;
     private final RegistroEstaciones registro;
     private final BaseDatos bd;
+    //Solicitudes, autorizaciones, denegaciones, inicios y fines de riego, y mensajes descartados
+    private final Auditoria auditoria;
     private KafkaProducer<String, String> producer;
     private KafkaConsumer<String, String> consumer;
     private volatile boolean running = true;
@@ -65,10 +67,11 @@ public class KafkaCentralManager {
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
-    public KafkaCentralManager(String broker, RegistroEstaciones registro, BaseDatos bd){
+    public KafkaCentralManager(String broker, RegistroEstaciones registro, BaseDatos bd, Auditoria auditoria){
         this.broker=broker;
         this.registro=registro;
         this.bd = bd;
+        this.auditoria = auditoria;
         initProducer();
     }
 
@@ -130,6 +133,7 @@ public class KafkaCentralManager {
                             procesarMensaje(record);
                         } catch (RuntimeException e) {
                             log("Mensaje descartado en " + record.topic() + " ('" + record.value() + "'): " + e);
+                            auditarDescartado(record.topic(), record.value(), e.getClass().getSimpleName());
                         }
                     }
                 }
@@ -161,11 +165,15 @@ public class KafkaCentralManager {
         String[] partes = mensaje.split("#", -1);
         if(partes.length != 4 || !partes[0].equals("SOLICITUD")){
             log("SOLICITUD con formato incorrecto, descartada: '" + mensaje + "'");
+            auditarDescartado(Topics.SOLICITAR_RIEGO, mensaje, "formato incorrecto");
             return;
         }
         String solicitante = partes[1];
         String idWS = partes[2];
         log("Solicitud de riego de " + solicitante + " para " + idWS + " (" + partes[3] + " s)");
+        auditoria.registrar(actorDe(solicitante, idWS), ipDe(solicitante, idWS), Auditoria.Accion.SOLICITUD_RIEGO,
+                Auditoria.Resultado.INFO, "Pide regar " + idWS + " durante " + partes[3] + " s"
+                + ("MANUAL".equals(solicitante) ? " (menú de la estación)" : ""));
         paso(solicitante, idWS, "RECIBIDA", "");
 
         //Publicada mientras la Central estaba caída: no se admiten peticiones nuevas (guía)
@@ -232,6 +240,7 @@ public class KafkaCentralManager {
         String[] partes = mensaje.split("#", -1);
         if(partes.length != 4 || !partes[0].equals("INICIO")){
             log("INICIO con formato incorrecto, descartado: '" + mensaje + "'");
+            auditarDescartado(Topics.INICIO_RIEGO, mensaje, "formato incorrecto");
             return;
         }
         String idWS = partes[1];
@@ -246,6 +255,8 @@ public class KafkaCentralManager {
         if(!pendientesInicio.remove(idWS) || solicitante == null){
             log("INICIO inesperado de " + idWS + ": se ordena PARAR");
             publicarEvento(Topics.ORDENES_RIEGO, idWS, "PARAR#" + idWS + "#CENTRAL");
+            auditoria.registrar(idWS, ipDe(idWS), Auditoria.Accion.INICIO_RIEGO, Auditoria.Resultado.KO,
+                    "INICIO que nadie ha pedido o que llega tarde: se ordena PARAR");
             return;
         }
         //Entre la orden y el INICIO le puede haber entrado una fuga o un bloqueo
@@ -261,6 +272,8 @@ public class KafkaCentralManager {
         if(idRiego > 0){
             riegosBD.put(idWS, idRiego);
         }
+        auditoria.registrar(idWS, ipDe(idWS), Auditoria.Accion.INICIO_RIEGO, Auditoria.Resultado.OK,
+                "Electroválvula abierta (riego pedido por " + solicitante + ")");
         paso(solicitante, idWS, "AUTORIZADA", "");
     }
 
@@ -272,6 +285,7 @@ public class KafkaCentralManager {
         String[] partes = mensaje.split("#", -1);
         if(partes.length != 4 || !partes[0].equals("TELEMETRIA")){
             log("TELEMETRIA con formato incorrecto, descartada: '" + mensaje + "'");
+            auditarDescartado(Topics.ESTADO_RIEGO_WS, mensaje, "formato incorrecto");
             return;
         }
         String idWS = partes[1];
@@ -296,6 +310,7 @@ public class KafkaCentralManager {
         String[] partes = mensaje.split("#", -1);
         if(partes.length != 5 || !partes[0].equals("FIN")){
             log("FIN con formato incorrecto, descartado: '" + mensaje + "'");
+            auditarDescartado(Topics.FIN_RIEGO, mensaje, "formato incorrecto");
             return;
         }
         cerrarRiego(partes[1], partes[2], Double.parseDouble(partes[3]), Integer.parseInt(partes[4]));
@@ -325,6 +340,8 @@ public class KafkaCentralManager {
 
         String volumenTxt = String.format(Locale.ROOT, "%.1f", volumen);
         log("Fin de riego en " + idWS + " (" + solicitante + "): " + volumenTxt + " L en " + duracion + " s, motivo " + motivo);
+        auditoria.registrar(idWS, ipDe(idWS), Auditoria.Accion.FIN_RIEGO, Auditoria.Resultado.INFO,
+                volumenTxt + " L en " + duracion + " s, motivo " + motivo + " (pedido por " + solicitante + ")");
         boolean porFuga = motivo.equals("FUGA");
         if(esOperario(solicitante)){
             //El Engine puede cortar el riego por la avería antes de que llegue el aviso del Monitor:
@@ -442,10 +459,57 @@ public class KafkaCentralManager {
      */
     private void paso(String solicitante, String idWS, String paso, String detalle){
         log(idWS + " (" + solicitante + "): " + paso + (detalle.isEmpty() ? "" : " - " + detalle));
+        //Todas las autorizaciones y denegaciones pasan por aquí (también las de timeout o fuga):
+        //auditando en este punto no se escapa ninguna
+        if(paso.equals("AUTORIZADA")){
+            auditoria.registrar(actorDe(solicitante, idWS), ipDe(solicitante, idWS), Auditoria.Accion.RIEGO_AUTORIZADO,
+                    Auditoria.Resultado.OK, "Riego en " + idWS + " autorizado");
+        } else if(paso.equals("DENEGADA")){
+            auditoria.registrar(actorDe(solicitante, idWS), ipDe(solicitante, idWS), Auditoria.Accion.RIEGO_DENEGADO,
+                    Auditoria.Resultado.KO, "Riego en " + idWS + " denegado: " + detalle);
+        }
         if(esOperario(solicitante)){
             publicarEvento(Topics.RIEGO_PASOS_AUTORIZACION, solicitante,
                 "PASO#" + solicitante + "#" + idWS + "#" + paso + "#" + detalle);
         }
+    }
+
+    /**
+     * Quién aparece en la auditoría por un riego: el operario (FO-xx), la Central (CENTRAL) o,
+     * si se pidió desde el menú de la propia estación (MANUAL), la estación.
+     */
+    private static String actorDe(String solicitante, String idWS){
+        return "MANUAL".equals(solicitante) ? idWS : solicitante;
+    }
+
+    /**
+     * IP para la auditoría de un riego. Si lo pidió la propia estación, la de su Monitor.
+     * Si lo pidió un FO, Kafka no dice desde dónde: el FO la meterá en el mensaje (bloque 6).
+     */
+    private String ipDe(String solicitante, String idWS){
+        return "MANUAL".equals(solicitante) ? ipDe(idWS) : null;
+    }
+
+    /**
+     * IP del Monitor de una estación (la del socket), o null si no se conoce.
+     */
+    private String ipDe(String idWS){
+        Estacion est = registro.getEstacion(idWS);
+        return est != null ? est.getIp() : null;
+    }
+
+    /**
+     * Un mensaje de Kafka que no se ha podido procesar. En la auditoría se guarda el topic y el
+     * código del mensaje (lo que va antes del primer '#'), no el mensaje entero: puede ser
+     * muy largo y, desde el bloque 6, irá cifrado.
+     */
+    private void auditarDescartado(String topic, String mensaje, String motivo){
+        String codigo = mensaje == null ? "null" : mensaje.split("#", 2)[0];
+        if(codigo.length() > 30){
+            codigo = codigo.substring(0, 30) + "...";
+        }
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ERROR, Auditoria.Resultado.ERROR,
+                "Mensaje descartado en " + topic + " (código " + codigo + "): " + motivo);
     }
 
     /**
@@ -468,6 +532,8 @@ public class KafkaCentralManager {
     }
 
     private void log(String texto){
-        System.out.println("[" + java.time.LocalTime.now().withNano(0) + "] [RIEGO] " + texto);
+        //Sin caracteres de control: los mensajes de Kafka podrían traer saltos de línea y escribir
+        //líneas falsas en el log
+        System.out.println("[" + java.time.LocalTime.now().withNano(0) + "] [RIEGO] " + texto.replaceAll("\\p{Cntrl}", " "));
     }
 }
