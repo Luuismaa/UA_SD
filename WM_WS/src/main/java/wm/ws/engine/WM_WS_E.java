@@ -1,9 +1,7 @@
 package wm.ws.engine;
 import java.util.Scanner;
 /**
- * Clase principal del Engine de la WS (WM_WS_E). 
- * Se encarga de iniciar el monitor y de conectarse a Kafka.
- * WM_WS_E
+ * Punto de entrada del Engine de la WS (WM_WS_E) con panel de control interactivo.
  */
 public class WM_WS_E {
     /**
@@ -21,11 +19,18 @@ public class WM_WS_E {
             System.exit(1);
         }
     }
+    private static void mostrarMenu() {
+        System.out.println("\n--- PANEL DE CONTROL ENGINE ---");
+        System.out.println(" 1: Alternar Avería (OK <-> KO)");
+        System.out.println(" 2: Iniciar Riego Manual");
+        System.out.println(" 3: Detener Riego Manual");
+        System.out.println(" 4: Estropear / Restaurar clave AES (D9)");
+        System.out.println("-------------------------------");
+    }
     /**
-     * Inicia el Engine de la WS. Se conecta al monitor y a Kafka.
-     * @param args Argumentos recibidos por consola al iniciar la aplicación. Deben ser: <IP:Puerto Kafka> <IP:Puerto Monitor>
-     * args[0] = IP:Puerto del servidor Kafka al que conectarse.
-     * args[1] = IP:Puerto del monitor al que conectarse.
+     * Arranca el Engine de la estación y muestra el menú si hay entrada estándar disponible.
+     *
+     * @param args {@code <IP:Puerto Kafka> <IP:Puerto Monitor>}
      */
     public static void main(String[] args){
         checkArgs(args);
@@ -43,35 +48,40 @@ public class WM_WS_E {
         Engine engine = new Engine(puertoKafka, ipMonitor, puertoMonitor);
         engine.start();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> engine.detener()));
-        System.out.println("\n--- PANEL DE CONTROL ENGINE ---");
-        System.out.println(" 1: Alternar Avería (OK <-> KO)");
-        System.out.println(" 2: Iniciar Riego Manual");
-        System.out.println(" 3: Detener Riego Manual");
-        System.out.println("-------------------------------");
-        try(Scanner scanner = new Scanner(System.in)){
-            while(true){
-                System.out.print("> ");
-                String input = scanner.nextLine().trim();
-                switch(input){
-                    case "1":
-                        engine.alternarAveria();
-                        break;
-                    case "2":
-                        System.out.print(" Duración (segundos): ");
-                        try {
-                            int duracion = Integer.parseInt(scanner.nextLine().trim());
-                            engine.iniciarRiegoManual(duracion);
-                        } catch (NumberFormatException e) {
-                            System.out.println(" ERR: Introduce un número válido");
-                        }
-                        break;
-                    case "3":
-                        engine.detenerRiegoManual();
-                        break;
-                    default:
-                        System.out.println(" Opción no reconocida.");
-                }
+        mostrarMenu();
+        Scanner scanner = new Scanner(System.in);
+        System.out.print("> ");
+        while (scanner.hasNextLine()) {
+            String input = scanner.nextLine().trim();
+            switch (input) {
+                case "1":
+                    engine.alternarAveria();
+                    break;
+                case "2":
+                    System.out.print(" Duración (segundos): ");
+                    if (!scanner.hasNextLine()) {
+                        return;
+                    }
+                    try {
+                        int duracion = Integer.parseInt(scanner.nextLine().trim());
+                        engine.iniciarRiegoManual(duracion);
+                    } catch (NumberFormatException e) {
+                        System.out.println(" ERR: Introduce un número válido");
+                    }
+                    break;
+                case "3":
+                    engine.detenerRiegoManual();
+                    break;
+                case "4":
+                    engine.alternarClaveEstropeada();
+                    break;
+                case "":
+                    break;
+                default:
+                    System.out.println(" Opción no reconocida.");
+                    mostrarMenu();
             }
+            System.out.print("> ");
         }
     }
 }
