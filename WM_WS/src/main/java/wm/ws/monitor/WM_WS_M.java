@@ -25,50 +25,35 @@ import wm.common.interfaces.INetworkClient;
 import wm.common.network.ConexionesTramas;
 import wm.common.network.SocketClient;
 import wm.common.network.SocketServer;
+import wm.common.network.TramaInesperadaException;
 import wm.common.protocol.SocketProtocol;
 import wm.common.security.Cifrado;
 import wm.common.security.ConfiguracionTLS;
+import wm.common.security.MensajeNoComprensibleException;
+
 /**
  * Monitor de una estación de riego (WM_WS_M).
  *
  * Rol cliente: gestiona alta/renovación/baja en WM_Registry (HTTPS) y se autentica en WM_Central
- * sobre TLS 1.3 con AUTH/REAUTH + token, recibiendo la clave AES-256 para cifrar LATIDO/FUGA.
+ * sobre TLS 1.3 con AUTH/REAUTH + token, recibiendo la clave AES-256 para cifrar LATIDO/FUGA/CLAVE_OK.
  * Rol servidor: atiende a su Engine local sin TLS, le propaga CLAVE#/SIN_CLAVE en el ciclo de salud
  * y detecta fugas o caídas.
  */
 public class WM_WS_M {
 
     private static final int TIMEOUT_CENTRAL_MS = 30000;
-    /**
-     * Cada cuánto se envía un LATIDO a la Central (la Central da la WS por caída a los 3 s)
-     */
+    /** Cada cuánto se envía un LATIDO a la Central (la Central da la WS por caída a los 3 s). */
     private static final int LATIDO_MS = 1000;
-    /**
-     * Espera entre intentos de conexión cuando la Central no está disponible
-     */
+    /** Espera entre intentos de conexión cuando la Central no está disponible. */
     private static final int REINTENTO_MS = 3000;
     private static final int BYTES_CLAVE_AES = 32;
     /** Flag explícito para permitir arrancar sin TRUSTSTORE_PATH solo en desarrollo local. */
     private static final String ENV_DEV_SIN_TLS = "WM_DEV_SIN_TLS";
-    /**
-     * Puerto de escucha del servidor de sockets que ofrece a WM_WS_E
-     */
+
     private final int puertoEscucha;
-    /**
-     * IP de la Central a la que se conectará esta WS
-     */
     private final String ipCentral;
-    /**
-     * Puerto de la Central a la que se conectará esta WS
-     */
     private final int puertoCentral;
-    /**
-     * ID de la WS: Identificador único con que esa WS está dada de alta en la red (formato WS-03).
-     */
     private final String idWS;
-    /**
-     * Ubicación de la WS (parque o jardín). Se envía a la Central en el AUTH.
-     */
     private final String ubicacion;
 
     /** Contexto TLS compartido para WM_Central (SocketClient) y WM_Registry (HttpClient). */
@@ -77,10 +62,8 @@ public class WM_WS_M {
     private final TokenStore tokenStore;
 
     private final Object lockEnvioCentral = new Object();
-    /**
-     * Conexión actual con la Central, ya autenticada. null mientras no estemos conectados.
-     * volatile: la escribe el hilo de conexión y la lee el hilo que notifique fugas.
-     */
+    private final Object lockClave = new Object();
+
     private volatile INetworkClient central = null;
     private volatile String token = null;
     private volatile String tokenCaducidad = null;
@@ -88,37 +71,38 @@ public class WM_WS_M {
     private volatile long versionClave = 0;
     private volatile boolean reconectarAuto = true;
     private volatile String modoProximoAuth = "AUTH";
-    /**
-     * ¿Hay ahora mismo una fuga activa? Se recuerda para reenviar FUGA tras reconectar:
-     * al autenticarse, la Central pone la WS en DISPONIBLE y no sabría que sigue con fuga.
-     */
     private volatile boolean enFuga = false;
     private volatile boolean engineConectado = false;
+
     /**
-   * Planificador de tareas:
-   * - Reintentos de conexión con CENTRAL.
-   * - Envío periódico de latidos.
-   * - Comprobación de salud del Engine.
-   *
-   * Tiene tres hilos para permitir que estas tareas se ejecuten
-   * concurrentemente y que una espera de respuesta del Engine
-   * no bloquee los latidos hacia CENTRAL.
-   */
-    private final ScheduledExecutorService planificador = Executors.newScheduledThreadPool(3);
-    /**
-     * Tarea periódica del latido, para poder cancelarla cuando se pierde la conexión.
-     * Solo la usa el hilo del planificador.
+     * Planificador de tareas:
+     * - Reintentos de conexión con CENTRAL.
+     * - Envío periódico de latidos.
+     * - Comprobación de salud del Engine.
      */
+    private final ScheduledExecutorService planificador = Executors.newScheduledThreadPool(3);
     private volatile ScheduledFuture<?> tareaLatido = null;
     private volatile ScheduledFuture<?> tareaReintento = null;
-    /**
-     * Servidor de sockets que ofrece a WM_WS_E para que se conecte.
-     */
     private SocketServer engineServer;
+
+    private record InstantaneaClave(String clave, long version) {}
 
     private static class EstadoConexionEngine {
         String ultimaClaveEnviada = null;
         long ultimaVersionEnviada = 0;
+    }
+
+    private void actualizarClave(String nuevaClave) {
+        synchronized (lockClave) {
+            this.claveAES = nuevaClave;
+            this.versionClave++;
+        }
+    }
+
+    private InstantaneaClave leerInstantaneaClave() {
+        synchronized (lockClave) {
+            return new InstantaneaClave(this.claveAES, this.versionClave);
+        }
     }
 
     private static boolean esClaveValida(String claveB64) {
@@ -131,6 +115,7 @@ public class WM_WS_M {
             return false;
         }
     }
+
     /**
      * Crea el Monitor con la configuración de red, contexto TLS, cliente del Registry y almacén de token.
      */
@@ -160,66 +145,63 @@ public class WM_WS_M {
         planificador.execute(this::intentarConectar);
         startServer();
     }
-    /**
-     * Inicia el servidor de sockets que ofrece a WM_WS_E para que se conecte.
-     * Se ejecuta en un hilo aparte para no bloquear el hilo principal.
-     */
-    private void startServer(){
-      engineServer = new SocketServer(this::atenderEngine);
-      new Thread(() -> {
+
+    private void startServer() {
+        engineServer = new SocketServer(this::atenderEngine);
+        new Thread(() -> {
+            try {
+                engineServer.startServer(puertoEscucha);
+            } catch (IOException e) {
+                System.err.println("Error al iniciar el servidor de sockets para WM_WS_E: " + e.getMessage());
+                System.exit(1);
+            }
+        }, "Servidor-Engine").start();
+    }
+
+    private void atenderEngine(Socket socket) {
+        String origen = String.valueOf(socket.getRemoteSocketAddress());
+        CompletableFuture<Void> finConexion = new CompletableFuture<>();
+        ConexionesTramas conexion = null;
         try {
-          engineServer.startServer(puertoEscucha);
-        } catch (IOException e) {
-          System.err.println("Error al iniciar el servidor de sockets para WM_WS_E: " + e.getMessage());
-          System.exit(1);
+            log("Engine conectado desde " + origen);
+            conexion = new ConexionesTramas(socket);
+            conexion.setTimeout(3000);
+            if (conexion.leerByte() != SocketProtocol.ENQ) {
+                log("Engine en " + origen + " no ha empezado con ENQ, se cierra la conexión");
+                return;
+            }
+            conexion.enviarByte(SocketProtocol.ACK);
+            conexion.enviarMensaje("IDWS#" + this.idWS);
+            engineConectado = true;
+            log("Engine conectado desde " + origen + " asignado a " + this.idWS);
+            EstadoConexionEngine estadoEngine = new EstadoConexionEngine();
+            ejecutarCicloSalud(conexion, origen, estadoEngine, finConexion);
+            finConexion.join();
+        } catch (Exception e) {
+            log("Error inicial en la conexión con Engine en " + origen + ": " + e.getMessage());
+            engineConectado = false;
+            if (!enFuga) {
+                notificarFuga();
+            }
+            if (conexion != null) {
+                conexion.cerrar();
+            }
         }
-      }, "Servidor-Engine").start();
     }
+
     /**
-     * Manejador que ejecutará SocketServer por cada conexión que recibe.
-     * @param socket
-     */
-    private void atenderEngine(Socket socket){
-      String origen = String.valueOf(socket.getRemoteSocketAddress());
-      CompletableFuture<Void> finConexion = new CompletableFuture<>();
-      ConexionesTramas conexion = null;
-      try{
-        log("Engine conectado desde " + origen);
-        conexion = new ConexionesTramas(socket);
-        conexion.setTimeout(3000);
-        //Saludo inicial
-        if(conexion.leerByte() != SocketProtocol.ENQ){
-          log("Engine en " + origen + " no ha empezado con ENQ, se cierra la conexión");
-          return;
-        }
-        conexion.enviarByte(SocketProtocol.ACK);
-        //Enviar el ID asignado a la estación
-        conexion.enviarMensaje("IDWS#" + this.idWS);
-        engineConectado = true;
-        log("Engine conectado desde " + origen + " asignado a " + this.idWS);
-        EstadoConexionEngine estadoEngine = new EstadoConexionEngine();
-        ejecutarCicloSalud(conexion, origen, estadoEngine, finConexion);
-        finConexion.join();
-      }catch(Exception e){
-        log("Error inicial en la conexión con Engine en " + origen + ": " + e.getMessage());
-        engineConectado=false;
-        if(!enFuga){
-          notificarFuga();
-        }
-        if(conexion!=null){
-          conexion.cerrar();
-        }
-      }
-    }
-    /**
-     * Ciclo periódico hacia el Engine (1 s). Si {@code claveAES} cambió desde la última enviada,
+     * Ciclo periódico hacia el Engine (1 s). Si la clave o su versión cambió desde la última enviada,
      * envía {@code CLAVE#<k>} o {@code SIN_CLAVE} en lugar de {@code SALUD}.
      */
     private void ejecutarCicloSalud(ConexionesTramas conexion, String origen,
                                     EstadoConexionEngine estadoEngine, CompletableFuture<Void> finConexion) {
         try {
-            String claveActual = this.claveAES;
-            boolean cambioClave = !Objects.equals(claveActual, estadoEngine.ultimaClaveEnviada);
+            InstantaneaClave snap = leerInstantaneaClave();
+            String claveActual = snap.clave();
+            long versionActual = snap.version();
+            boolean cambioClave = (versionActual != estadoEngine.ultimaVersionEnviada)
+                    || !Objects.equals(claveActual, estadoEngine.ultimaClaveEnviada);
+
             if (cambioClave) {
                 if (claveActual != null) {
                     conexion.enviarMensaje("CLAVE#" + claveActual);
@@ -239,6 +221,7 @@ public class WM_WS_M {
 
             if (cambioClave) {
                 estadoEngine.ultimaClaveEnviada = claveActual;
+                estadoEngine.ultimaVersionEnviada = versionActual;
                 if (claveActual != null) {
                     log("Clave AES sincronizada con Engine " + idWS);
                     enviarACentral("CLAVE_OK#" + idWS);
@@ -246,6 +229,7 @@ public class WM_WS_M {
                     log("Retirada de clave (SIN_CLAVE) notificada a Engine " + idWS);
                 }
             }
+
             if ("KO".equals(respuesta)) {
                 if (!enFuga) {
                     log("Engine " + idWS + " responde KO: hay fuga");
@@ -259,6 +243,7 @@ public class WM_WS_M {
             } else {
                 log("Engine " + idWS + " responde inesperado: '" + respuesta + "'");
             }
+
             if (!planificador.isShutdown()) {
                 planificador.schedule(
                         () -> ejecutarCicloSalud(conexion, origen, estadoEngine, finConexion),
@@ -276,24 +261,26 @@ public class WM_WS_M {
             manejarFalloEngine(conexion, finConexion);
         }
     }
-    private void manejarFalloEngine(ConexionesTramas conexion, CompletableFuture<Void> finConexion){
-      if(!enFuga){
-        notificarFuga();
-      }
-      cerrarConexionEngine(conexion, finConexion);
+
+    private void manejarFalloEngine(ConexionesTramas conexion, CompletableFuture<Void> finConexion) {
+        if (!enFuga) {
+            notificarFuga();
+        }
+        cerrarConexionEngine(conexion, finConexion);
     }
 
-    private void cerrarConexionEngine(ConexionesTramas conexion, CompletableFuture<Void> finConexion){
-      engineConectado=false;
-      if(conexion!= null){
-        conexion.cerrar();
-      }
-      finConexion.complete(null);
+    private void cerrarConexionEngine(ConexionesTramas conexion, CompletableFuture<Void> finConexion) {
+        engineConectado = false;
+        if (conexion != null) {
+            conexion.cerrar();
+        }
+        finConexion.complete(null);
     }
+
     /**
      * UN intento de conectar y autenticarse en la Central.
-     *  - Si sale bien, programa el latido cada segundo.
-     *  - Si falla, programa el siguiente intento dentro de REINTENTO_MS y termina (no espera).
+     * - Si sale bien, programa el latido cada segundo.
+     * - Si falla, programa el siguiente intento dentro de REINTENTO_MS y termina (no espera).
      */
     private void intentarConectar() {
         if (!reconectarAuto || central != null) {
@@ -321,19 +308,18 @@ public class WM_WS_M {
                 if (!esClaveValida(claveRecibida)) {
                     throw new IOException("AUTH_OK recibido sin clave AES-256 válida");
                 }
-                this.claveAES = claveRecibida;
-                this.versionClave++;
+                actualizarClave(claveRecibida);
                 this.central = cliente;
                 log("Autenticada en WM_Central (" + modo + ")");
                 if (enFuga) {
                     log("Fuga todavía activa: se reenvía FUGA cifrada a la Central");
-                    synchronized (lockEnvioCentral) {
-                        cliente.sendMessage(Cifrado.cifrar("FUGA#" + idWS, claveRecibida));
-                    }
+                    enviarACentral("FUGA#" + idWS);
                 }
-                cancelarTareaLatido();
-                tareaLatido = planificador.scheduleAtFixedRate(
-                        this::enviarLatido, LATIDO_MS, LATIDO_MS, TimeUnit.MILLISECONDS);
+                if (this.central == cliente) {
+                    cancelarTareaLatido();
+                    tareaLatido = planificador.scheduleAtFixedRate(
+                            this::enviarLatido, LATIDO_MS, LATIDO_MS, TimeUnit.MILLISECONDS);
+                }
                 return;
             } else if ("AUTH_KO".equals(campos[0])) {
                 String motivo = campos.length > 2 ? campos[2] : "DESCONOCIDO";
@@ -359,9 +345,13 @@ public class WM_WS_M {
         central = null;
         cliente.disconnect();
         if (reconectarAuto) {
+            if ("REAUTH".equals(modo)) {
+                modoProximoAuth = "REAUTH";
+            }
             programarReintento();
         }
     }
+
     /**
      * Gestiona las respuestas AUTH_KO sin terminar el proceso.
      */
@@ -383,11 +373,17 @@ public class WM_WS_M {
                                 + "): realice baja (opción 4) y alta (opción 1)");
                         reconectarAuto = false;
                     } else {
+                        if ("REAUTH".equals(modoUsado)) {
+                            modoProximoAuth = "REAUTH";
+                        }
                         log("WM_Registry devolvió HTTP " + resp.statusCode()
                                 + " al renovar token. Reintentando en " + (REINTENTO_MS / 1000) + " s...");
                         programarReintento();
                     }
                 } catch (IOException e) {
+                    if ("REAUTH".equals(modoUsado)) {
+                        modoProximoAuth = "REAUTH";
+                    }
                     log("WM_Registry no responde al renovar token (" + e.getMessage()
                             + "). Reintentando en " + (REINTENTO_MS / 1000) + " s...");
                     programarReintento();
@@ -403,13 +399,11 @@ public class WM_WS_M {
                 log("WM_Central indica NO_REGISTRADA: use la opción 1 para registrarse");
                 token = null;
                 tokenCaducidad = null;
-                claveAES = null;
+                actualizarClave(null);
                 reconectarAuto = false;
                 break;
             case "REVOCADA":
-                log("WM_Central indica REVOCADA: use la opción 2 para reautenticarse");
-                claveAES = null;
-                reconectarAuto = false;
+                manejarRevocacion(null);
                 break;
             case "ID_DUPLICADO":
                 if ("REAUTH".equals(modoUsado)) {
@@ -428,8 +422,10 @@ public class WM_WS_M {
                 break;
         }
     }
+
     /**
      * Envía un LATIDO cifrado a la Central. Sin clave no se envía.
+     * Captura TramaInesperadaException antes que IOException para detectar ENC#REVOCADA#idWS.
      */
     private void enviarLatido() {
         INetworkClient c = central;
@@ -442,10 +438,48 @@ public class WM_WS_M {
             synchronized (lockEnvioCentral) {
                 c.sendMessage(cifrado);
             }
+        } catch (TramaInesperadaException e) {
+            procesarTramaInesperada(c, clave, e);
         } catch (IOException | IllegalArgumentException e) {
             manejarDesconexionCentral(c, e.getMessage());
         }
     }
+
+    /**
+     * Descifra la trama recibida en lugar del ACK. Si es REVOCADA#<idWS>, revoca localmente
+     * y deja de reconectarse; en otro caso, trata la conexión como perdida.
+     */
+    private void procesarTramaInesperada(INetworkClient cliente, String clave, TramaInesperadaException e) {
+        String trama = e.getTexto();
+        if (trama != null && clave != null) {
+            try {
+                String claro = Cifrado.descifrar(trama, clave);
+                if (claro.equals("REVOCADA#" + idWS) || claro.startsWith("REVOCADA#")) {
+                    manejarRevocacion(cliente);
+                    return;
+                }
+                log("Mensaje inesperado de WM_Central ignorado: " + claro);
+            } catch (MensajeNoComprensibleException | IllegalArgumentException ex) {
+                log("Mensaje no comprensible recibido desde WM_Central");
+            }
+        }
+        manejarDesconexionCentral(cliente, e.getMessage());
+    }
+
+    /**
+     * Aplica la revocación: avisa, detiene la reconexión automática, borra la clave local
+     * (lo que provoca que ejecutarCicloSalud envíe SIN_CLAVE al Engine) y cierra el socket.
+     */
+    private void manejarRevocacion(INetworkClient cliente) {
+        log("Claves revocadas: vuelva a autenticarse desde el menú (opción 2)");
+        reconectarAuto = false;
+        actualizarClave(null);
+        cancelarTareaReintento();
+        if (cliente != null) {
+            desconectarSiEsActual(cliente);
+        }
+    }
+
     private void cancelarTareaLatido() {
         ScheduledFuture<?> t = tareaLatido;
         if (t != null) {
@@ -453,6 +487,7 @@ public class WM_WS_M {
             tareaLatido = null;
         }
     }
+
     private void cancelarTareaReintento() {
         ScheduledFuture<?> t = tareaReintento;
         if (t != null) {
@@ -460,15 +495,14 @@ public class WM_WS_M {
             tareaReintento = null;
         }
     }
+
     private void programarReintento() {
         cancelarTareaReintento();
         if (!planificador.isShutdown() && reconectarAuto) {
             tareaReintento = planificador.schedule(this::intentarConectar, REINTENTO_MS, TimeUnit.MILLISECONDS);
         }
     }
-    /**
-     * Programa un nuevo intento de conexión dentro de REINTENTO_MS (sin bloquear ningún hilo).
-     */
+
     private void desconectarDeCentralEnPlanificador() {
         cancelarTareaLatido();
         cancelarTareaReintento();
@@ -478,6 +512,7 @@ public class WM_WS_M {
             c.disconnect();
         }
     }
+
     private void guardarToken(String nuevoToken, String nuevaCaducidad) {
         this.token = nuevoToken;
         this.tokenCaducidad = nuevaCaducidad;
@@ -488,23 +523,16 @@ public class WM_WS_M {
         }
     }
 
-    /**
-     * Avisa a la Central de que hay una fuga (el Engine responde KO o no responde).
-     * Si ahora mismo no hay conexión, se enviará al reconectar (gracias a enFuga).
-     */
-    public void notificarFuga(){
-      enFuga = true;
-      log("FUGA detectada");
-      enviarACentral("FUGA#" + idWS);
+    public void notificarFuga() {
+        enFuga = true;
+        log("FUGA detectada");
+        enviarACentral("FUGA#" + idWS);
     }
 
-    /**
-     * Avisa a la Central de que la fuga se ha resuelto (el Engine vuelve a responder OK).
-     */
-    public void notificarFugaResuelta(){
-      enFuga = false;
-      log("Fuga resuelta");
-      enviarACentral("FUGA_RESUELTA#" + idWS);
+    public void notificarFugaResuelta() {
+        enFuga = false;
+        log("Fuga resuelta");
+        enviarACentral("FUGA_RESUELTA#" + idWS);
     }
 
     private void enviarACentral(String mensaje) {
@@ -519,6 +547,8 @@ public class WM_WS_M {
             synchronized (lockEnvioCentral) {
                 c.sendMessage(cifrado);
             }
+        } catch (TramaInesperadaException e) {
+            procesarTramaInesperada(c, clave, e);
         } catch (IOException | IllegalArgumentException e) {
             log("No se ha podido enviar '" + mensaje + "' a WM_Central: " + e.getMessage());
         }
@@ -607,7 +637,7 @@ public class WM_WS_M {
                 }
                 token = null;
                 tokenCaducidad = null;
-                claveAES = null;
+                actualizarClave(null);
                 reconectarAuto = false;
                 planificador.execute(this::desconectarDeCentralEnPlanificador);
                 log(resp.statusCode() == 200
@@ -655,8 +685,8 @@ public class WM_WS_M {
         System.out.println("--------------------------");
     }
 
-    private void log(String texto){
-      System.out.println("[" + LocalTime.now().withNano(0) + "] [MONITOR " + idWS + "] " + texto);
+    private void log(String texto) {
+        System.out.println("[" + LocalTime.now().withNano(0) + "] [MONITOR " + idWS + "] " + texto);
     }
 
     private static void mostrarMenu() {
@@ -714,6 +744,7 @@ public class WM_WS_M {
             planificador.shutdownNow();
         }
     }
+
     private static String envObligatoria(String nombre) {
         String valor = System.getenv(nombre);
         if (valor == null || valor.trim().isEmpty()) {
@@ -723,11 +754,6 @@ public class WM_WS_M {
         return valor.trim();
     }
 
-    /**
-     * Carga el contexto TLS cliente desde TRUSTSTORE_PATH y TRUSTSTORE_PASSWORD usando
-     * {@link ConfiguracionTLS#clienteDesdeEntorno()}. Si falta TRUSTSTORE_PATH, impide arrancar
-     * salvo que WM_DEV_SIN_TLS=true esté definido explícitamente.
-     */
     private static SSLContext cargarTLS() {
         boolean permitirSinTls = "true".equalsIgnoreCase(System.getenv(ENV_DEV_SIN_TLS));
         try {
@@ -756,6 +782,7 @@ public class WM_WS_M {
             return null;
         }
     }
+
     private synchronized void desconectarSiEsActual(INetworkClient cliente) {
         if (this.central != cliente) {
             return;
@@ -781,10 +808,6 @@ public class WM_WS_M {
         }
     }
 
-    /**
-     * Verifica los argumentos de entrada y crea el monitor. Si algo no es válido, termina.
-     * @param args Argumentos recibidos por consola al iniciar la aplicación.
-     */
     private static WM_WS_M crearDesdeArgs(String[] args) {
         String uso = "ERR: <Puerto local para WS_E> <IP:Puerto Central> <ID de la WS (WS-03)> <Ubicación>";
         if (args.length != 4 || !args[1].contains(":")) {
@@ -824,15 +847,7 @@ public class WM_WS_M {
             return null;
         }
     }
-    /**
-     * El orden de los parámetros de entrada por línea de comandos es:
-     * 1. Puerto del servidor de sockets que ofrece a WM_WS_E
-     * 2. IP y Puerto de la Central en formato "IP:Puerto" (ej. "127.0.0.1:5050").
-     * 3. ID de la WS: Identificador único con que esa WS está dada de alta en la red (ej. "WS-03").
-     * 4. Ubicación de la WS, entre comillas si tiene espacios (ej. "Parque Central").
-     *
-     * @param args Argumentos recibidos por consola al iniciar la aplicación.
-     */
+
     public static void main(String[] args) {
         WM_WS_M monitor = crearDesdeArgs(args);
         Runtime.getRuntime().addShutdownHook(new Thread(monitor::detener));
