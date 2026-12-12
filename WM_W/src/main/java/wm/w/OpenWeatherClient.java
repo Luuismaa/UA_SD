@@ -1,4 +1,5 @@
 package wm.w;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -9,14 +10,38 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 /**
  * Cliente HTTP para consultar el estado meteorológico actual en OpenWeatherMap.
  * 
  */
 public class OpenWeatherClient {
+    public static final String ERROR_CIUDAD_NO_ENCONTRADA = "CIUDAD_NO_ENCONTRADA";
+    public static final String ERROR_NO_DISPONIBLE = "OPENWEATHER_NO_DISPONIBLE";
     /** URL base del endpoint de tiempo actual de OpenWeatherMap. */
     private static final String BASE_URL = "https://api.openweathermap.org/data/2.5/weather";
+    private static final Duration TIMEOUT_CONEXION = Duration.ofSeconds(3);
+    private static final Duration TIMEOUT_PETICION = Duration.ofSeconds(5);
+
+    /**
+     * Excepción específica de OpenWeather que clasifica los errores
+     */
+    public static class OpenWeatherException extends IOException{
+        private final String codigoError;
+        public OpenWeatherException(String codigoError, String message){
+            super(message);
+            this.codigoError = codigoError;
+        }
+        public OpenWeatherException(String codigoError, String message, Throwable cause){
+            super(message, cause);
+            this.codigoError = codigoError;
+        }
+        public String getCodigoError(){
+            return codigoError;
+        }
+    }
+
     /**
      * Resumen estructurado de los datos meteorológicos devueltos por OpenWeatherMap.
      *
@@ -65,7 +90,7 @@ public class OpenWeatherClient {
      * @throws IOException          si ocurre un error de red o si la API responde con un código distinto de {@code 200}
      * @throws InterruptedException si el hilo se interrumpe mientras espera la respuesta HTTP
      */
-    public DatosClima consultar(String ciudad) throws IOException, InterruptedException {
+    public DatosClima consultar(String ciudad) throws OpenWeatherException, InterruptedException {
         //Codifica la ciudad para que no se rompa si lleva espacios o tildes la URL
         String ciudadCodificada = URLEncoder.encode(ciudad, StandardCharsets.UTF_8);
         //Lo mismo pero para la API key
@@ -77,18 +102,31 @@ public class OpenWeatherClient {
                 //Asigna la url construida
                 .uri(URI.create(url))
                 //tiempo total máximo esperando a que llegue la respuesta
-                .timeout(Duration.ofSeconds(10))
+                .timeout(TIMEOUT_PETICION)
                 .GET()
                 .build();
         //Envía la petición por internet espera la respuesta y convierte los bytes a String
-        HttpResponse<String> respuesta = httpClient.send(peticion, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (respuesta.statusCode() != 200) {
-            String detalle = extraerMensajeError(respuesta.body());
-            //401 clave inválida, 404 ciudad inexistente, 500 fallo del servidor
-            throw new IOException("OpenWeather devolvió HTTP " + respuesta.statusCode() + ": " + detalle);
+        HttpResponse<String> respuesta;
+        try {
+            respuesta = httpClient.send(
+                peticion, 
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new OpenWeatherException(ERROR_NO_DISPONIBLE, "Error de red o timeour con OpenWeather: "+ e.getMessage(), e);
         }
-
-        return parsearRespuesta(respuesta.body());
+        int status = respuesta.statusCode();
+        if(status ==404){
+            throw new OpenWeatherException(ERROR_CIUDAD_NO_ENCONTRADA, "Ciudad no encontrada: " + ciudad);
+        }
+        if (status != 200) {
+            String detalle = extraerMensajeError(respuesta.body());
+            throw new OpenWeatherException(ERROR_NO_DISPONIBLE, "OpenWeather devolvió HTTP " + status + ": " + detalle);
+        }
+        try {
+            return parsearRespuesta(respuesta.body());
+        } catch (JSONException e) {
+            throw new OpenWeatherException(ERROR_NO_DISPONIBLE, "Respuesta JSON inválida de OpenWeather: " + e.getMessage(), e);
+        }
     }
 
     /**
