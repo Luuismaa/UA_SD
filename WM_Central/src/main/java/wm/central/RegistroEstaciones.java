@@ -6,8 +6,10 @@ import wm.common.protocol.EstadoWS;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -43,10 +45,40 @@ public class RegistroEstaciones {
     }
 
     /**
-     * Da de alta una estación conocida (al arrancar, desde la BD). Empieza DESCONECTADA.
+     * Pone el mapa en memoria al día con las estaciones registradas de la BD.
+     *
+     * En la R1 las estaciones se cargaban una vez al arrancar. Ahora las da de alta y de baja el
+     * Registry (otro proceso) mientras la Central está en marcha, y la Central no recibe ningún
+     * aviso: lo descubre leyendo la BD cada pocos segundos (CentralCore lo programa).
+     *  - Registrada en la BD y no en memoria -> alta: se añade DESCONECTADA.
+     *  - Registrada en las dos y desconectada -> se actualiza la ubicación (puede haber cambiado
+     *    con una baja + alta).
+     *  - En memoria pero ya no registrada -> baja: se quita si está desconectada. Si su Monitor
+     *    sigue conectado se deja: cortar esa conexión es parte del AUTH (bloque 5).
+     * synchronized: no se mezcla con un AUTH o un cambio de estado que esté en marcha.
+     * @param registradas lo que devuelve BaseDatos.cargarEstacionesRegistradas()
      */
-    public void registrar(String id, String ubicacion, boolean bloqueada) {
-        estaciones.put(id, new Estacion(id, ubicacion, bloqueada));
+    public synchronized void sincronizar(List<BaseDatos.DatosEstacion> registradas) {
+        Set<String> idsRegistrados = new HashSet<>();
+        for (BaseDatos.DatosEstacion datos : registradas) {
+            idsRegistrados.add(datos.id());
+            Estacion est = estaciones.get(datos.id());
+            if (est == null) {
+                estaciones.put(datos.id(), new Estacion(datos.id(), datos.ubicacion(), datos.fueraServicio()));
+                log(datos.id(), "registrada (" + datos.ubicacion() + ")" + (datos.fueraServicio() ? ", bloqueada" : ""));
+            } else if (!est.isConectada() && !est.getUbicacion().equals(datos.ubicacion())) {
+                log(datos.id(), "ubicación actualizada: '" + est.getUbicacion() + "' -> '" + datos.ubicacion() + "'");
+                est.setUbicacion(datos.ubicacion());
+            }
+        }
+        //removeIf sobre un ConcurrentHashMap es seguro aunque el panel lo esté recorriendo a la vez
+        estaciones.values().removeIf(est -> {
+            boolean dadaDeBaja = !idsRegistrados.contains(est.getId()) && !est.isConectada();
+            if (dadaDeBaja) {
+                log(est.getId(), "dada de baja en el Registry: deja de mostrarse");
+            }
+            return dadaDeBaja;
+        });
     }
 
     /**

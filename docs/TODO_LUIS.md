@@ -32,11 +32,11 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 **Hecho cuando:** un cliente TLS conecta e intercambia tramas, y un cliente sin TLS falla.
 
 ### Bloque 3. Migración de la BD (45 min) 🔴 → desbloquea el Registry
-- [ ] `BaseDatos.inicializar()`: `PRAGMA journal_mode=WAL` y `busy_timeout=3000`.
-- [ ] Añadir las columnas nuevas de `estacion` solo si faltan (`PRAGMA table_info`) y crear `estado_ws`, `clima`, `componente` y `auditoria` (§3).
-- [ ] Quitar las estaciones de `datos_iniciales.sql`.
-- [ ] La Central muestra solo las estaciones con `registrada = 1`.
-- [ ] Métodos nuevos: leer credenciales de una WS, guardar y borrar la clave AES, marcar como revocada.
+- [x] `BaseDatos.inicializar()`: `PRAGMA journal_mode=WAL` y `busy_timeout=3000`.
+- [x] Añadir las columnas nuevas de `estacion` solo si faltan (`PRAGMA table_info`) y crear `estado_ws`, `clima`, `componente` y `auditoria` (§3).
+- [x] Quitar las estaciones de `datos_iniciales.sql`.
+- [x] La Central muestra solo las estaciones con `registrada = 1`.
+- [x] Métodos nuevos: leer credenciales de una WS, guardar y borrar la clave AES, marcar como revocada.
 - [ ] Avisar a Jaime: el Registry ya puede escribir en `estacion`.
 
 ### Bloque 4. Auditoría (45 min) 🔴

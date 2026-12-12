@@ -120,6 +120,7 @@ CREATE TABLE auditoria (                          -- ★ solo INSERT, nunca UPDA
 
 - **Migración:** la BD que ya está en AWS se actualiza con `ALTER TABLE estacion ADD COLUMN ...`. Las estaciones de la R1 quedan con `registrada = 0`, así que tienen que darse de alta en el Registry. Sirve para enseñar que "una WS no registrada no puede autenticarse".
 - `datos_iniciales.sql`: se quitan las estaciones y se dejan los operarios.
+- **Altas y bajas en caliente:** el Registry no avisa a la Central. La Central lee las estaciones con `registrada = 1` cada 2 s y actualiza su lista: un alta aparece en el panel en ≤ 2 s y una baja desaparece (si la WS sigue conectada, la conexión se corta en el bloque 5).
 - **Baja:** `registrada = 0` y `token_hash`, `token_expira` y `clave_aes` a NULL. No se borra la fila, porque `riego` la referencia.
 - **Acciones de auditoría:** `ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `REAUTH`, `REVOCACION`, `ERROR_DESCIFRADO`, `SOLICITUD_RIEGO`, `RIEGO_AUTORIZADO`, `RIEGO_DENEGADO`, `INICIO_RIEGO`, `FIN_RIEGO`, `FUGA`, `FUGA_RESUELTA`, `CAMBIO_ESTADO`, `BLOQUEO`, `ACTIVACION`, `ALERTA_CLIMA`, `CANCELACION_ALERTA`, `DESCONEXION`, `ERROR`.
 

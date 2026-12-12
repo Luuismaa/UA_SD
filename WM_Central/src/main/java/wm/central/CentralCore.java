@@ -25,6 +25,8 @@ public class CentralCore {
     private static final int REINTENTO_KAFKA_S = 5;
     //Cada cuánto se reenvía el estado de todas las estaciones a los FO (protocolo: cada 5 s)
     private static final int ESTADO_GLOBAL_S = 5;
+    //Cada cuánto se miran en la BD las altas y bajas que ha hecho el Registry
+    private static final int SINCRONIZAR_S = 2;
 
     private final int puertoEscucha;
     private final String broker;
@@ -63,12 +65,11 @@ public class CentralCore {
      */
     public void arrancar() throws SQLException {
         bd.inicializar();
-        for (BaseDatos.DatosEstacion datos : bd.cargarEstaciones()) {
-            registro.registrar(datos.id(), datos.ubicacion(), datos.fueraServicio());
-        }
-        for (Estacion est : registro.getEstaciones()) {
-            log("Estación registrada: " + est);
-        }
+        //Primera carga aquí mismo: si falla, la Central no arranca (lanza SQLException)
+        registro.sincronizar(bd.cargarEstacionesRegistradas());
+        log(registro.getEstaciones().size() + " estaciones registradas en la BD");
+        //Después, cada SINCRONIZAR_S segundos, para ver las altas y bajas que haga el Registry
+        planificador.scheduleWithFixedDelay(this::sincronizarEstaciones, SINCRONIZAR_S, SINCRONIZAR_S, TimeUnit.SECONDS);
         planificador.execute(this::inicializarKafka);
         //Hilo propio: el bucle de accept no termina nunca y no debe ocupar un hilo del planificador
         new Thread(this::iniciarSockets, "servidor-sockets").start();
@@ -77,6 +78,20 @@ public class CentralCore {
             new PanelWeb(this, puertoWeb).arrancar();
         } catch (IOException e) {
             System.err.println("[PANEL WEB] No se ha podido arrancar en el puerto " + puertoWeb + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Lee de la BD las estaciones registradas y actualiza el registro en memoria.
+     * Captura cualquier excepción: en un ScheduledExecutorService, una excepción que se escape
+     * cancela todas las ejecuciones siguientes sin avisar. Si la BD falla un momento (p. ej.
+     * bloqueada más de 3 s), se registra y se vuelve a intentar en la siguiente vuelta.
+     */
+    private void sincronizarEstaciones() {
+        try {
+            registro.sincronizar(bd.cargarEstacionesRegistradas());
+        } catch (Exception e) {
+            log("[BD] No se han podido leer las estaciones registradas: " + e.getMessage());
         }
     }
 
