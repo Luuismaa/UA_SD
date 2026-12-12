@@ -44,7 +44,7 @@ public class ManejadorMonitor implements ManejadorConexion {
             //Cualquier lectura que tarde más de 3 s lanzará SocketTimeoutException
             conexion.setTimeout(TIMEOUT_LATIDO_MS);
 
-            //1) Saludo
+            //1) Salud
             if (conexion.leerByte() != SocketProtocol.ENQ) {
                 log(origen, "no ha empezado con ENQ, se cierra la conexión");
                 return;
