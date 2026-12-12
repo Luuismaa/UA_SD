@@ -28,7 +28,7 @@ import wm.common.network.SocketServer;
 import wm.common.protocol.SocketProtocol;
 import wm.common.security.Cifrado;
 import wm.common.security.ConfiguracionTLS;
-
+import wm.common.security.MensajeNoComprensibleException;
 /**
  * Monitor de una estación de riego (WM_WS_M).
  *
@@ -109,7 +109,7 @@ public class WM_WS_M {
      * Tarea periódica del latido, para poder cancelarla cuando se pierde la conexión.
      * Solo la usa el hilo del planificador.
      */
-    private ScheduledFuture<?> tareaLatido = null;
+    private volatile ScheduledFuture<?> tareaLatido = null;
     private volatile ScheduledFuture<?> tareaReintento = null;
     /**
      * Servidor de sockets que ofrece a WM_WS_E para que se conecte.
@@ -201,6 +201,7 @@ public class WM_WS_M {
         finConexion.join();
       }catch(Exception e){
         log("Error inicial en la conexión con Engine en " + origen + ": " + e.getMessage());
+        engineConectado=false;
         if(!enFuga){
           notificarFuga();
         }
@@ -227,17 +228,22 @@ public class WM_WS_M {
             } else {
                 conexion.enviarMensaje("SALUD");
             }
+
             String respuesta = conexion.recibirMensaje();
             if (respuesta == null) {
                 log("Engine " + idWS + " se ha despedido (EOT)");
                 cerrarConexionEngine(conexion, finConexion);
                 return;
             }
+
             if (cambioClave) {
                 estadoEngine.ultimaClaveEnviada = claveActual;
-                log(claveActual != null
-                        ? "Clave AES sincronizada con Engine " + idWS
-                        : "Retirada de clave (SIN_CLAVE) notificada a Engine " + idWS);
+                if (claveActual != null) {
+                    log("Clave AES sincronizada con Engine " + idWS);
+                    enviarACentral("CLAVE_OK#" + idWS);
+                } else {
+                    log("Retirada de clave (SIN_CLAVE) notificada a Engine " + idWS);
+                }
             }
             if ("KO".equals(respuesta)) {
                 if (!enFuga) {
@@ -277,6 +283,7 @@ public class WM_WS_M {
     }
 
     private void cerrarConexionEngine(ConexionesTramas conexion, CompletableFuture<Void> finConexion){
+      engineConectado=false;
       if(conexion!= null){
         conexion.cerrar();
       }
@@ -325,6 +332,7 @@ public class WM_WS_M {
                 cancelarTareaLatido();
                 tareaLatido = planificador.scheduleAtFixedRate(
                         this::enviarLatido, LATIDO_MS, LATIDO_MS, TimeUnit.MILLISECONDS);
+                iniciarEscuchaCentral(cliente, claveRecibida);
                 return;
             } else if ("AUTH_KO".equals(campos[0])) {
                 String motivo = campos.length > 2 ? campos[2] : "DESCONOCIDO";
@@ -434,14 +442,7 @@ public class WM_WS_M {
                 c.sendMessage(cifrado);
             }
         } catch (IOException | IllegalArgumentException e) {
-            log("Conexión con WM_Central perdida (" + e.getMessage() + ")."
-                    + (reconectarAuto ? " Reintentando en " + (REINTENTO_MS / 1000) + " s..." : ""));
-            cancelarTareaLatido();
-            central = null;
-            c.disconnect();
-            if (reconectarAuto) {
-                programarReintento();
-            }
+            manejarDesconexionCentral(c, e.getMessage());
         }
     }
     private void cancelarTareaLatido() {
@@ -752,6 +753,66 @@ public class WM_WS_M {
                     + System.getenv(ConfiguracionTLS.ENV_TRUSTSTORE) + "): " + e.getMessage());
             System.exit(1);
             return null;
+        }
+    }
+    /**
+     * Escucha mensajes entrantes desde WM_Central (principalmente ENC#REVOCADA#idWS).
+     * Ignora SocketTimeoutException porque en operación normal la Central no envía nada.
+     */
+    private void iniciarEscuchaCentral(INetworkClient cliente, String claveConexion) {
+        Thread lector = new Thread(() -> {
+            while (this.central == cliente) {
+                try {
+                    String trama = cliente.receiveMessage();
+                    if (trama == null) {
+                        manejarDesconexionCentral(cliente, "la Central cerró la conexión (EOT)");
+                        return;
+                    }
+                    String claro = Cifrado.descifrar(trama, claveConexion);
+                    if (claro.equals("REVOCADA#" + idWS) || claro.startsWith("REVOCADA#")) {
+                        log("Claves revocadas: vuelva a autenticarse desde el menú (opción 2)");
+                        reconectarAuto = false;
+                        claveAES = null;
+                        desconectarSiEsActual(cliente);
+                        return;
+                    }
+                    log("Mensaje inesperado de WM_Central ignorado: " + claro);
+                } catch (SocketTimeoutException e) {
+                    // Timeout de lectura normal (30 s sin mensajes desde la Central): seguir esperando
+                } catch (MensajeNoComprensibleException | IllegalArgumentException e) {
+                    log("Mensaje no comprensible recibido desde WM_Central");
+                } catch (IOException e) {
+                    manejarDesconexionCentral(cliente, e.getMessage());
+                    return;
+                }
+            }
+        }, "Lector-Central-" + idWS);
+        lector.setDaemon(true);
+        lector.start();
+    }
+
+    private synchronized void desconectarSiEsActual(INetworkClient cliente) {
+        if (this.central != cliente) {
+            return;
+        }
+        cancelarTareaLatido();
+        this.central = null;
+        cliente.disconnect();
+    }
+
+    private void manejarDesconexionCentral(INetworkClient cliente, String motivo) {
+        synchronized (this) {
+            if (this.central != cliente) {
+                return;
+            }
+            cancelarTareaLatido();
+            this.central = null;
+        }
+        cliente.disconnect();
+        log("Conexión con WM_Central perdida (" + motivo + ")."
+                + (reconectarAuto ? " Reintentando en " + (REINTENTO_MS / 1000) + " s..." : ""));
+        if (reconectarAuto) {
+            programarReintento();
         }
     }
 
