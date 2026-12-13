@@ -10,6 +10,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -57,6 +59,20 @@ public class BaseDatos {
                  + ", conClave=" + (claveAes != null) + ", revocada=" + revocada + "]";
         }
     }
+
+    /**
+     * Una fila de estado_ws: la foto de una estación que lee API_Central (bloque 8).
+     * @param causasFs "MANUAL,REVOCADA" o null si no tiene ninguna
+     * @param error    problema de comunicación por Kafka (MENSAJES_NO_COMPRENSIBLES) o null
+     */
+    public record FilaEstado(String idWs, String estado, String causasFs, double caudal, double volumen,
+                             String operario, String ip, String error) { }
+
+    /**
+     * Una fila de componente: el latido de una pieza del sistema (CENTRAL, KAFKA...).
+     * @param ultimoLatido ISO-8601 con zona, como la auditoría
+     */
+    public record Latido(String nombre, boolean ok, String ultimoLatido, String detalle) { }
 
     /**
      * Una columna que hay que añadir a una tabla que ya existía.
@@ -368,6 +384,81 @@ public class BaseDatos {
         } catch (SQLException e) {
             error("revocar las claves de " + id, e);
             return false;
+        }
+    }
+
+    /**
+     * Escribe la foto del estado de la Central para API_Central, TODO en una transacción:
+     *  - estado_ws: las filas de las estaciones que han cambiado (INSERT o, si ya existía, UPDATE).
+     *  - estado_ws: se borran las de estaciones que ya no existen (dadas de baja) o que quedaron de
+     *    otra ejecución. Solo quedan las que la Central tiene ahora mismo.
+     *  - componente: los latidos (CENTRAL, KAFKA).
+     *
+     * Una sola transacción = un solo bloqueo de escritura por segundo, y API_Central nunca ve una
+     * foto a medias (p. ej. la estación nueva pero el latido viejo).
+     *
+     * @param cambiadas   filas que hay que escribir (las que no han cambiado no se tocan)
+     * @param idsActuales ids de todas las estaciones que la Central tiene en memoria
+     * @param latidos     filas de componente
+     * @param ahora       fecha para la columna actualizado de las filas que cambian
+     * @throws SQLException si falla (no se ha escrito nada: rollback). Quien llama decide qué hacer
+     */
+    public synchronized void guardarFoto(List<FilaEstado> cambiadas, Collection<String> idsActuales,
+                                         List<Latido> latidos, String ahora) throws SQLException {
+        con.setAutoCommit(false);
+        try {
+            //ON CONFLICT ... DO UPDATE: si la fila ya existe se actualiza (en vez de fallar por la clave primaria)
+            try (PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO estado_ws (id_ws, estado, causas_fs, caudal, volumen, operario, ip, error, actualizado) "
+                  + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                  + "ON CONFLICT(id_ws) DO UPDATE SET estado = excluded.estado, causas_fs = excluded.causas_fs, "
+                  + "caudal = excluded.caudal, volumen = excluded.volumen, operario = excluded.operario, "
+                  + "ip = excluded.ip, error = excluded.error, actualizado = excluded.actualizado")) {
+                for (FilaEstado f : cambiadas) {
+                    ps.setString(1, f.idWs());
+                    ps.setString(2, f.estado());
+                    ps.setString(3, f.causasFs());
+                    ps.setDouble(4, f.caudal());
+                    ps.setDouble(5, f.volumen());
+                    ps.setString(6, f.operario());
+                    ps.setString(7, f.ip());
+                    ps.setString(8, f.error());
+                    ps.setString(9, ahora);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+
+            //Un '?' por cada id. Sin estaciones, NOT IN () no es SQL válido: se borran todas
+            String sqlBorrar = idsActuales.isEmpty() ? "DELETE FROM estado_ws"
+                    : "DELETE FROM estado_ws WHERE id_ws NOT IN (" + String.join(",", Collections.nCopies(idsActuales.size(), "?")) + ")";
+            try (PreparedStatement ps = con.prepareStatement(sqlBorrar)) {
+                int i = 1;
+                for (String id : idsActuales) {
+                    ps.setString(i++, id);
+                }
+                ps.executeUpdate();
+            }
+
+            try (PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO componente (nombre, ok, ultimo_latido, detalle) VALUES (?, ?, ?, ?) "
+                  + "ON CONFLICT(nombre) DO UPDATE SET ok = excluded.ok, ultimo_latido = excluded.ultimo_latido, "
+                  + "detalle = excluded.detalle")) {
+                for (Latido l : latidos) {
+                    ps.setString(1, l.nombre());
+                    ps.setInt(2, l.ok() ? 1 : 0);
+                    ps.setString(3, l.ultimoLatido());
+                    ps.setString(4, l.detalle());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            con.commit();
+        } catch (SQLException e) {
+            con.rollback();
+            throw e;
+        } finally {
+            con.setAutoCommit(true);
         }
     }
 

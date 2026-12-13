@@ -574,7 +574,7 @@ public class KafkaCentralManager {
             publicarEvento(Topics.RESUMEN_RIEGO, solicitante,
                 "RESUMEN#" + solicitante + "#" + idWS + "#" + volumenTxt + "#" + duracion + "#" + motivo);
         }
-        registro.finalizarRiego(idWS, porFuga);
+        registro.finalizarRiego(idWS, porFuga, volumen);
     }
 
     /**

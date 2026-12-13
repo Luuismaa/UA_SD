@@ -79,7 +79,7 @@ CREATE TABLE estacion (
   revocada       INTEGER NOT NULL DEFAULT 0       -- ★ 1 = claves revocadas, espera REAUTH
 );
 
-CREATE TABLE estado_ws (                          -- ★ foto del estado, la escribe la Central en cada cambio
+CREATE TABLE estado_ws (                          -- ★ foto del estado, la escribe la Central (≤ 1 s tras cada cambio)
   id_ws        TEXT PRIMARY KEY,
   estado       TEXT NOT NULL,                     -- DISPONIBLE, REGANDO, FUGA, FUERA_SERVICIO, DESCONECTADA
   causas_fs    TEXT,                              -- "MANUAL,CLIMA,REVOCADA" (las que haya)
@@ -121,6 +121,10 @@ CREATE TABLE auditoria (                          -- ★ solo INSERT, nunca UPDA
 - **Migración:** la BD que ya está en AWS se actualiza con `ALTER TABLE estacion ADD COLUMN ...`. Las estaciones de la R1 quedan con `registrada = 0`, así que tienen que darse de alta en el Registry. Sirve para enseñar que "una WS no registrada no puede autenticarse".
 - `datos_iniciales.sql`: se quitan las estaciones y se dejan los operarios.
 - **Altas y bajas en caliente:** el Registry no avisa a la Central. La Central lee las estaciones con `registrada = 1` cada 2 s y actualiza su lista: un alta aparece en el panel en ≤ 2 s y una baja desaparece (si la WS sigue conectada, la conexión se corta en el bloque 5).
+- **Foto del estado (bloque 8):** la Central escribe `estado_ws` y sus latidos de `componente` **una vez por segundo, en una sola transacción**, desde un hilo propio. Solo reescribe las filas de las WS que han cambiado (`actualizado` = hora del último cambio) y borra las de WS que ya no tiene (bajas). Así un bloqueo de la BD nunca frena a Kafka ni a los sockets, y la API nunca ve una foto a medias.
+  - `CENTRAL`: `ok = 1` siempre; lo que cuenta es `ultimo_latido`. Si tiene más de 5 s, la Central está caída y **el resto de la foto (estados y `KAFKA`) está desfasado**: el Front debe decirlo.
+  - `KAFKA`: lo comprueba la Central cada 2 s pidiendo la descripción del clúster (timeout 1,5 s). `ultimo_latido` = hora de esa comprobación; `detalle` = el motivo.
+  - Si la BD está bloqueada más de 3 s, esa foto se pierde, se avisa una vez y la siguiente lo reescribe todo.
 - **Baja:** `registrada = 0` y `token_hash`, `token_expira` y `clave_aes` a NULL. No se borra la fila, porque `riego` la referencia.
 - **Acciones de auditoría:** `ARRANQUE` (Central), `ALTA`, `BAJA`, `RENOVAR_TOKEN`, `AUTH`, `REAUTH`, `REVOCACION`, `ERROR_DESCIFRADO`, `SOLICITUD_RIEGO`, `RIEGO_AUTORIZADO`, `RIEGO_DENEGADO`, `INICIO_RIEGO`, `FIN_RIEGO`, `FUGA`, `FUGA_RESUELTA`, `CAMBIO_ESTADO`, `BLOQUEO`, `ACTIVACION`, `ALERTA_CLIMA`, `CANCELACION_ALERTA`, `DESCONEXION`, `ERROR`.
 
@@ -239,17 +243,19 @@ Lectura pública (la usa el Front). Escritura con `Authorization: Bearer <API_CE
 
 | Método y ruta | Devuelve o hace |
 |---|---|
-| `GET /api/estaciones` | `[{"id","ubicacion","registrada","estado","causasFS":[],"caudal","volumen","operario","ip","error","token":{"estado":"VIGENTE\|CADUCADO\|SIN_TOKEN","expira"},"revocada","clima":{...}}]` |
-| `GET /api/estaciones/{id}` | Una estación · `404` |
-| `GET /api/riegos?enCurso=true` | Riegos (los que están en curso, si se pide) |
+| `GET /api/estaciones` | `[{"id","ubicacion","registrada","estado","causasFS":[],"caudal","volumen","operario","ip","error","estadoActualizado","token":{"estado":"VIGENTE\|CADUCADO\|SIN_TOKEN","expira"},"revocada","clima":{...}\|null}]`. Solo las registradas. Si la Central aún no ha escrito su foto, `estado = "DESCONECTADA"` con las causas guardadas en `estacion`. |
+| `GET /api/estaciones/{id}` | Una estación · `404` si no está registrada · `400` si el id no es `WS-XX` |
+| `GET /api/riegos?enCurso=true&limite=50` | `[{"id","idWS","solicitante","inicio","fin","enCurso","duracionS","volumen","motivo"}]`, los más recientes primero |
 | `GET /api/operarios` | Operarios |
 | `GET /api/clima` | Clima y alertas de cada WS |
-| `GET /api/auditoria?limite=50` | Últimos eventos de auditoría (mensajes y errores del Front) |
-| `GET /api/sistema` | `{"central":{"vivo","ultimoLatido"},"kafka":{"ok"},"wmw":{"vivo","ultimoLatido"},"openweather":{"ok"}}`. "Vivo" = latido de menos de 5 s (Central) o de menos de 15 s (WM_W). |
-| `PUT /api/clima/{idWS}` 🔒 | Cuerpo `{"ciudad","temperatura","condicion","alerta","motivo","error"}` → `200`. Actualiza el latido de `WM_W`. Si llega `error`, **conserva el valor anterior de `alerta`** (D14). Audita `ALERTA_CLIMA` / `CANCELACION_ALERTA` solo cuando la alerta cambia. |
-| `DELETE /api/clima/{idWS}` 🔒 | La WS ya no está en el fichero de ciudades → se borra su fila (sin alerta) → `204` |
+| `GET /api/auditoria?limite=50&actor=WS-03` | Últimos eventos de auditoría, los más recientes primero (`actor` es opcional). `limite` de 1 a 500 |
+| `GET /api/sistema` | `{"central":{"vivo","ultimoLatido"},"kafka":{"ok"},"wmw":{"vivo","ultimoLatido"},"openweather":{"ok"}}`. "Vivo" = latido de menos de 5 s (Central) o de menos de 15 s (WM_W). Si la Central no está viva, `kafka.ok` es `null` (nadie lo está comprobando). |
+| `PUT /api/clima/{idWS}` 🔒 | Cuerpo `{"ciudad","temperatura","condicion","alerta","motivo","error"}` → `200 {"idWS","alerta","motivo","conservada"}`. `alerta` es `true/false` (o `1/0`) y es obligatoria si no hay `error`; con alerta, `motivo` = `HELADA` o `LLUVIA`. `error` = `null`, `OPENWEATHER_NO_DISPONIBLE` o `CIUDAD_NO_ENCONTRADA`. Actualiza los latidos de `WM_W` y `OPENWEATHER` (este, `ok = 0` solo con `OPENWEATHER_NO_DISPONIBLE`). Si llega `error`, **conserva la `alerta` y el `motivo` anteriores** (D14), y también la última temperatura y condición conocidas. Audita `ALERTA_CLIMA` / `CANCELACION_ALERTA` solo cuando la alerta cambia. |
+| `DELETE /api/clima/{idWS}` 🔒 | La WS ya no está en el fichero de ciudades → se borra su fila (sin alerta) → `204`, o `404` si no había fila. Si tenía alerta, audita `CANCELACION_ALERTA`. |
 
-Si no puede abrir la BD: `503`.
+- **Errores:** siempre `{"error": "..."}`. `400` petición mal formada, `401` sin clave o clave incorrecta (se audita con la IP), `404`, `405` método no permitido, `413` cuerpo de más de 16 KB, `503` la BD no responde.
+- **CORS:** `Access-Control-Allow-Origin: *` en todas las respuestas, y `OPTIONS` (preflight) → `204`.
+- **BD:** una conexión por petición; **no crea** el fichero ni las tablas (eso es de la Central). Si la Central aún no ha arrancado, la API responde `503` y empieza a funcionar sola cuando la BD existe. Las escrituras usan `BEGIN IMMEDIATE`, para que el `busy_timeout` de 3 s funcione aunque la transacción empiece leyendo.
 
 ---
 
@@ -316,7 +322,7 @@ No se revoca una WS que ya está revocada ni una que todavía no tiene clave, y 
 |---|---|
 | Central | `PUERTO_SOCKETS`, `KAFKA_BROKER`, `RUTA_DB`, `PUERTO_WEB`, `KEYSTORE_PATH`, `KEYSTORE_PASSWORD` |
 | Registry | `PUERTO`, `RUTA_DB`, `REGISTRY_API_KEY`, `TOKEN_DURACION_S`, `TLS_CERT`, `TLS_KEY` |
-| API_Central | `PUERTO`, `RUTA_DB`, `API_CENTRAL_KEY` |
+| API_Central | `PUERTO` (3000), `RUTA_DB`, `API_CENTRAL_KEY` (obligatoria, de 16 caracteres como mínimo: `openssl rand -hex 32`), `TZ` |
 | Front | `PUERTO`, `API_CENTRAL_URL` |
 | WM_W | `OPENWEATHER_API_KEY`, `API_CENTRAL_URL`, `API_CENTRAL_KEY`, `FICHERO_CIUDADES` |
 | Monitor | Las de la R1 + `REGISTRY_URL`, `REGISTRY_API_KEY`, `TRUSTSTORE_PATH`, `TRUSTSTORE_PASSWORD`, `DIR_TOKEN` |

@@ -70,15 +70,15 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 ## DOMINGO
 
 ### Bloque 8. Estado para API_Central (45 min) 🔴
-- [ ] La Central escribe en `estado_ws` en cada cambio de estado y en cada telemetría.
-- [ ] Latido en `componente`: `CENTRAL` cada segundo y `KAFKA` con su estado.
+- [x] La Central escribe en `estado_ws` en cada cambio de estado y en cada telemetría.
+- [x] Latido en `componente`: `CENTRAL` cada segundo y `KAFKA` con su estado.
 
 ### Bloque 9. API_Central, módulo Maven nuevo (2 h 30 min) 🔴 → desbloquea WM_W y el Front
-- [ ] Módulo `API_Central` en el pom padre, con `HttpServer` como en `PanelWeb`, `org.json` y cabecera CORS.
-- [ ] Primero lo mínimo: `GET /api/estaciones`, `PUT /api/clima/{id}` 🔒 y `GET /api/sistema`.
-- [ ] Después: `GET /api/clima`, `/api/riegos`, `/api/operarios`, `/api/auditoria` y `DELETE /api/clima/{id}` 🔒 (§9).
-- [ ] Códigos de estado: `400`, `401`, `404` y `503` si falla la BD. Si el `PUT` trae `error`, se conserva la alerta anterior (D14).
-- [ ] Dockerfile y prueba con `curl`.
+- [x] Módulo `API_Central` en el pom padre, con `HttpServer` como en `PanelWeb`, `org.json` y cabecera CORS.
+- [x] Primero lo mínimo: `GET /api/estaciones`, `PUT /api/clima/{id}` 🔒 y `GET /api/sistema`.
+- [x] Después: `GET /api/clima`, `/api/riegos`, `/api/operarios`, `/api/auditoria` y `DELETE /api/clima/{id}` 🔒 (§9).
+- [x] Códigos de estado: `400`, `401`, `404` y `503` si falla la BD. Si el `PUT` trae `error`, se conserva la alerta anterior (D14).
+- [x] Dockerfile y prueba con `curl`. (La imagen completa se construye cuando Docker Hub funcione: hace falta `docker login`.)
 
 ### Bloque 10. Reacción de la Central al clima (1 h) 🔴
 - [ ] Cada segundo: leer `clima` y aplicar los cambios (§10). Si la WS está regando, `BLOQUEAR` cuando llegue su FIN. Mientras haya alerta, las `SOLICITUD` se deniegan.

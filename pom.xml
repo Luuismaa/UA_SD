@@ -20,6 +20,7 @@
         <module>WM_FO</module>
         <module>WM_WS</module>
         <module>WM_W</module>
+        <module>API_Central</module>
     </modules>
 
     <properties>
