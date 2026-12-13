@@ -9,7 +9,7 @@ services:
     env_file:
       - .env
     environment:
-      - FICHERO_CIUDADES=/app/ciudades.txt
+      - FICHERO_CIUDADES=/clima/ciudades.txt
     volumes:
-      - ./ciudades.txt:/app/ciudades.txt
+      - ./clima:/clima
     restart: unless-stopped
