@@ -67,6 +67,11 @@ public class PanelWeb {
      */
     private void servirEstado(HttpExchange ex) throws IOException {
         StringBuilder json = new StringBuilder("{\"kafka\":").append(central.isKafkaConectado());
+        //WM_W y OpenWeather, según los latidos que deja API_Central en la BD (bloque 10)
+        LectorClima lc = central.getLectorClima();
+        json.append(",\"wmw\":").append(lc.isWmwVivo())
+            .append(",\"openweather\":").append(lc.getOpenWeatherOk() == null ? "null" : lc.getOpenWeatherOk().toString())
+            .append(",\"detalleWmw\":").append(texto(lc.getDetalleWmw()));
 
         json.append(",\"estaciones\":[");
         boolean primera = true;
@@ -85,6 +90,7 @@ public class PanelWeb {
                 .append(",\"revocada\":").append(est.isRevocada())
                 .append(",\"causas\":").append(lista(est.getCausas()))
                 .append(",\"error\":").append(texto(est.getError() != null ? est.getError() : ""))
+                .append(",\"clima\":").append(clima(est.getClima()))
                 .append('}');
         }
         json.append("],\"eventos\":[");
@@ -171,6 +177,21 @@ public class PanelWeb {
             }
             default -> responderJson(ex, false, "Acción desconocida: " + accion);
         }
+    }
+
+    /**
+     * {"ciudad","temperatura","condicion","alerta","motivo","error"} o null si WM_W no vigila esa WS.
+     */
+    private static String clima(BaseDatos.FilaClima c) {
+        if (c == null) {
+            return "null";
+        }
+        return "{\"ciudad\":" + texto(c.ciudad())
+             + ",\"temperatura\":" + (c.temperatura() == null ? "null" : String.format(Locale.ROOT, "%.1f", c.temperatura()))
+             + ",\"condicion\":" + (c.condicion() == null ? "null" : texto(c.condicion()))
+             + ",\"alerta\":" + c.alerta()
+             + ",\"motivo\":" + (c.motivo() == null ? "null" : texto(c.motivo()))
+             + ",\"error\":" + (c.error() == null ? "null" : texto(c.error())) + "}";
     }
 
     /**

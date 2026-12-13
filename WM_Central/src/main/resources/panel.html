@@ -83,7 +83,7 @@
     <h2>Estaciones de riego</h2>
     <table>
       <thead>
-        <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Acciones</th></tr>
+        <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Clima</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Acciones</th></tr>
       </thead>
       <tbody id="tabla"></tbody>
     </table>
@@ -130,6 +130,8 @@
   function pintar(datos) {
     document.getElementById('conexion').textContent =
       'Kafka: ' + (datos.kafka ? 'conectado ✔' : 'NO disponible ✖') +
+      '  ·  WM_W: ' + (datos.wmw ? 'enviando clima ✔' : 'sin datos ✖') +
+      '  ·  OpenWeather: ' + (datos.openweather === null ? '?' : datos.openweather ? 'OK ✔' : 'NO disponible ✖') +
       '  ·  actualizado ' + new Date().toLocaleTimeString();
 
     // Resumen: cuántas estaciones hay en cada estado
@@ -145,6 +147,7 @@
         <td><b>${escapar(e.id)}</b></td>
         <td>${escapar(e.ubicacion)}</td>
         <td><b>${NOMBRES[e.estado]}</b>${e.causas.length ? '<br><span class="causas">' + e.causas.map(c => CAUSAS[c] || escapar(c)).join(' · ') + '</span>' : ''}${e.error ? '<br>⚠ ' + escapar(e.error) : ''}</td>
+        <td>${pintarClima(e.clima)}</td>
         <td class="num">${e.estado === 'REGANDO' ? e.caudal.toFixed(1) : '–'}</td>
         <td class="num">${e.volumen.toFixed(1)}</td>
         <td>${escapar(e.operario) || '–'}</td>
@@ -161,6 +164,16 @@
     const abajo = caja.scrollTop + caja.clientHeight >= caja.scrollHeight - 5;
     caja.textContent = datos.eventos.join('\n');
     if (abajo) caja.scrollTop = caja.scrollHeight;
+  }
+
+  // "Alicante,ES · 14.2 °C · Clear", con la alerta y el error (si los hay) debajo
+  function pintarClima(c) {
+    if (!c) return '<span class="causas">–</span>';
+    let t = escapar(c.ciudad) + (c.temperatura !== null ? ' · ' + c.temperatura.toFixed(1) + ' °C' : '') +
+            (c.condicion ? ' · ' + escapar(c.condicion) : '');
+    if (c.alerta) t += '<br><b>⚠ ' + escapar(c.motivo || 'ALERTA') + '</b>';
+    if (c.error) t += '<br><span class="causas">sin datos nuevos: ' + escapar(c.error) + '</span>';
+    return t;
   }
 
   // Envía una orden del punto 11 a una estación o a TODAS

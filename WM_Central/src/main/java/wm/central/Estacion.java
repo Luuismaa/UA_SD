@@ -74,6 +74,10 @@ public class Estacion {
     //cifra con otra clave). null = sin problema. Se ve en el panel (y en estado_ws, bloque 8)
     private volatile String error = null;
 
+    //Último clima conocido (de la tabla clima), solo para mostrarlo en el panel. null = WM_W no la vigila.
+    //La alerta que cuenta es la causa CLIMA, que pone y quita RegistroEstaciones.aplicarClima
+    private volatile BaseDatos.FilaClima clima = null;
+
     /**
      * @param bloqueada causa MANUAL (columna fuera_servicio de la BD)
      * @param revocada  causa REVOCADA (columna revocada de la BD)
@@ -154,6 +158,14 @@ public class Estacion {
 
     public String getError() {
         return error;
+    }
+
+    public BaseDatos.FilaClima getClima() {
+        return clima;
+    }
+
+    void setClima(BaseDatos.FilaClima clima) {
+        this.clima = clima;
     }
 
     //Setters de paquete: solo los usa RegistroEstaciones

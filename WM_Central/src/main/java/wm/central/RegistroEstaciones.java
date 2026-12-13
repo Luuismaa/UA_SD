@@ -456,6 +456,95 @@ public class RegistroEstaciones {
                                : porFuga ? EstadoWS.FUGA
                                : estadoOperativo(est);
             cambiarEstado(est, siguiente);
+            //Si le llegó una alerta meteorológica mientras regaba, no se cortó el riego (§10): se
+            //bloquea ahora que ha terminado. (Las otras causas ya enviaron BLOQUEAR, que corta el riego)
+            if (est.tieneCausa(Estacion.Causa.CLIMA)) {
+                log(id, "riego terminado: se aplica la alerta meteorológica pendiente (BLOQUEAR)");
+                enviarOrden(est, "BLOQUEAR#" + id);
+            }
+        }
+    }
+
+    /**
+     * Aplica el clima que ha guardado API_Central (lo lee LectorClima cada segundo, diseño §10).
+     * Para cada estación:
+     *  - Hay alerta y no tenía la causa CLIMA -> se pone (ponerAlertaClima).
+     *  - No hay alerta (o WM_W ya no la vigila: sin fila) y la tenía -> se quita (quitarAlertaClima).
+     *  - Si no cambia nada, no se hace nada (no se reenvían órdenes cada segundo).
+     * La causa CLIMA no se guarda en la BD: la "memoria" es la propia tabla clima. Tras reiniciar
+     * la Central, la primera lectura (en 1 s) vuelve a ponerla.
+     */
+    public synchronized void aplicarClima(Map<String, BaseDatos.FilaClima> clima) {
+        for (Estacion est : estaciones.values()) {
+            BaseDatos.FilaClima c = clima.get(est.getId());
+            est.setClima(c);
+            boolean alerta = c != null && c.alerta();
+            if (alerta && !est.tieneCausa(Estacion.Causa.CLIMA)) {
+                ponerAlertaClima(est, c);
+            } else if (!alerta && est.tieneCausa(Estacion.Causa.CLIMA)) {
+                quitarAlertaClima(est, c);
+            }
+        }
+    }
+
+    /**
+     * Alerta de helada o lluvia: la WS queda FUERA_SERVICIO (las SOLICITUD se deniegan con
+     * "fuera de servicio (alerta meteorológica)").
+     *  - Si está regando, el riego NO se corta: termina normalmente y, al llegar su FIN, se envía
+     *    BLOQUEAR (finalizarRiego). Es lo que pide el enunciado.
+     *  - Si no, BLOQUEAR ya. En FUGA sigue en FUGA (y al resolverse pasará a FUERA_SERVICIO).
+     */
+    private void ponerAlertaClima(Estacion est, BaseDatos.FilaClima c) {
+        String id = est.getId();
+        est.cambiarCausa(Estacion.Causa.CLIMA, true);
+        String que = "alerta " + (c.motivo() != null ? c.motivo() : "meteorológica") + " en " + c.ciudad()
+                + (c.temperatura() != null ? String.format(java.util.Locale.ROOT, " (%.1f °C)", c.temperatura()) : "");
+        if (est.getEstado() == EstadoWS.REGANDO) {
+            log(id, que + ": termina el riego en curso y después queda fuera de servicio");
+            auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ALERTA_CLIMA, Auditoria.Resultado.INFO,
+                    id + ": " + que + ". Se bloqueará al terminar el riego en curso");
+            return;
+        }
+        log(id, que + ": fuera de servicio");
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.ALERTA_CLIMA, Auditoria.Resultado.INFO,
+                id + ": " + que + ". Fuera de servicio (estado: " + est.getEstado() + ")");
+        enviarOrden(est, "BLOQUEAR#" + id);
+        if (est.isConectada() && est.getEstado() != EstadoWS.FUGA) {
+            cambiarEstado(est, EstadoWS.FUERA_SERVICIO);
+        }
+    }
+
+    /**
+     * Fin de la alerta: se quita la causa CLIMA. Si no le queda ninguna otra, ACTIVAR y DISPONIBLE;
+     * si le queda alguna (bloqueo manual, revocación), sigue fuera de servicio.
+     */
+    private void quitarAlertaClima(Estacion est, BaseDatos.FilaClima c) {
+        String id = est.getId();
+        est.cambiarCausa(Estacion.Causa.CLIMA, false);
+        String porque = c == null ? "WM_W ya no vigila su clima" : "el clima vuelve a ser apto en " + c.ciudad();
+        boolean libre = est.getCausas().isEmpty();
+        log(id, "fin de la alerta meteorológica (" + porque + ")" + (libre ? "" : "; sigue fuera de servicio: " + describirCausas(est)));
+        auditoria.registrar(Auditoria.CENTRAL, null, Auditoria.Accion.CANCELACION_ALERTA, Auditoria.Resultado.INFO,
+                id + ": fin de la alerta meteorológica (" + porque + ")"
+                + (libre ? "" : "; sigue fuera de servicio por " + est.getCausas()));
+        if (libre) {
+            enviarOrden(est, "ACTIVAR#" + id);
+            if (est.getEstado() == EstadoWS.FUERA_SERVICIO) {
+                cambiarEstado(est, EstadoWS.DISPONIBLE);
+            }
+        }
+    }
+
+    /**
+     * Orden a la WS por Kafka, solo si se le puede enviar: Kafka disponible y la WS con clave.
+     * Si no tiene clave (nunca se ha autenticado, o está revocada) no se intenta: cuando vuelva,
+     * el CLAVE_OK le enviará la orden que corresponda (claveConfirmada). Así no se llena la
+     * auditoría de "orden no enviada" por estaciones que ni siquiera están conectadas.
+     */
+    private void enviarOrden(Estacion est, String orden) {
+        KafkaCentralManager k = kafkaManager;
+        if (k != null && est.getClaveAes() != null) {
+            k.publicarOrden(est.getId(), orden);
         }
     }
 

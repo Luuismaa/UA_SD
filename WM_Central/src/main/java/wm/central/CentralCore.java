@@ -46,6 +46,8 @@ public class CentralCore {
     private final VigilanteKafka vigilanteKafka;
     //Foto del estado en la BD, una vez por segundo, para API_Central (estado_ws y latidos)
     private final FotoEstado fotoEstado;
+    //Lee el clima (alertas -> causa CLIMA) y el estado de WM_W y OpenWeather, cada segundo
+    private final LectorClima lectorClima;
 
     //Planificador de tareas: ningún hilo se queda parado esperando. En vez de dormir esperando,
     //le pedimos que ejecute una tarea más tarde y el hilo actual queda libre
@@ -65,6 +67,7 @@ public class CentralCore {
         this.registro = new RegistroEstaciones(bd, auditoria);
         this.vigilanteKafka = new VigilanteKafka(broker, auditoria);
         this.fotoEstado = new FotoEstado(registro, bd, vigilanteKafka);
+        this.lectorClima = new LectorClima(registro, bd, auditoria);
     }
 
     /**
@@ -87,6 +90,7 @@ public class CentralCore {
         //Estado para API_Central (cada uno en su hilo: ni la BD ni Kafka caídos frenan lo demás)
         vigilanteKafka.arrancar();
         fotoEstado.arrancar();
+        lectorClima.arrancar();
         planificador.execute(this::inicializarKafka);
         //Hilo propio: el bucle de accept no termina nunca y no debe ocupar un hilo del planificador
         new Thread(this::iniciarSockets, "servidor-sockets").start();
@@ -186,6 +190,10 @@ public class CentralCore {
     public RegistroEstaciones.ResultadoAccion revocar(String idWS) {
         log("Revocación de las claves de " + idWS + " ordenada desde la Central");
         return registro.revocar(idWS);
+    }
+
+    public LectorClima getLectorClima() {
+        return lectorClima;
     }
 
     public RegistroEstaciones getRegistro() {

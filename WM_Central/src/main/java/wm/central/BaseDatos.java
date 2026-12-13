@@ -12,8 +12,10 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -73,6 +75,19 @@ public class BaseDatos {
      * @param ultimoLatido ISO-8601 con zona, como la auditoría
      */
     public record Latido(String nombre, boolean ok, String ultimoLatido, String detalle) { }
+
+    /**
+     * El clima de una WS tal y como lo ha guardado API_Central (lo envía WM_W). Lo lee la Central
+     * cada segundo para poner o quitar la causa CLIMA (bloque 10).
+     * @param error OPENWEATHER_NO_DISPONIBLE / CIUDAD_NO_ENCONTRADA si el último dato no es nuevo, o null
+     */
+    public record FilaClima(String idWs, String ciudad, Double temperatura, String condicion,
+                            boolean alerta, String motivo, String error) { }
+
+    /**
+     * Un latido leído de componente (los de WM_W y OPENWEATHER los escribe API_Central).
+     */
+    public record LatidoLeido(boolean ok, String ultimoLatido, String detalle) { }
 
     /**
      * Una columna que hay que añadir a una tabla que ya existía.
@@ -460,6 +475,38 @@ public class BaseDatos {
         } finally {
             con.setAutoCommit(true);
         }
+    }
+
+    /**
+     * Todo el clima guardado, por id de estación. Una WS sin fila = sin alerta (WM_W no la vigila).
+     */
+    public synchronized Map<String, FilaClima> leerClima() throws SQLException {
+        Map<String, FilaClima> clima = new HashMap<>();
+        try (PreparedStatement ps = con.prepareStatement(
+                "SELECT id_ws, ciudad, temperatura, condicion, alerta, motivo, error FROM clima");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                clima.put(rs.getString("id_ws"), new FilaClima(rs.getString("id_ws"), rs.getString("ciudad"),
+                        rs.getObject("temperatura") != null ? rs.getDouble("temperatura") : null,
+                        rs.getString("condicion"), rs.getInt("alerta") == 1, rs.getString("motivo"), rs.getString("error")));
+            }
+        }
+        return clima;
+    }
+
+    /**
+     * Los latidos de la tabla componente, por nombre (CENTRAL, KAFKA, WM_W, OPENWEATHER).
+     */
+    public synchronized Map<String, LatidoLeido> leerLatidos() throws SQLException {
+        Map<String, LatidoLeido> latidos = new HashMap<>();
+        try (PreparedStatement ps = con.prepareStatement("SELECT nombre, ok, ultimo_latido, detalle FROM componente");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                latidos.put(rs.getString("nombre"),
+                        new LatidoLeido(rs.getInt("ok") == 1, rs.getString("ultimo_latido"), rs.getString("detalle")));
+            }
+        }
+        return latidos;
     }
 
     /**

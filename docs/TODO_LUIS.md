@@ -81,9 +81,9 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [x] Dockerfile y prueba con `curl`. (La imagen completa se construye cuando Docker Hub funcione: hace falta `docker login`.)
 
 ### Bloque 10. Reacción de la Central al clima (1 h) 🔴
-- [ ] Cada segundo: leer `clima` y aplicar los cambios (§10). Si la WS está regando, `BLOQUEAR` cuando llegue su FIN. Mientras haya alerta, las `SOLICITUD` se deniegan.
-- [ ] Leer en `componente` el estado de WM_W y OpenWeather y mostrar sus mensajes en el panel.
-- [ ] Recoger las altas y bajas que hace el Registry (cambios de `registrada`).
+- [x] Cada segundo: leer `clima` y aplicar los cambios (§10). Si la WS está regando, `BLOQUEAR` cuando llegue su FIN. Mientras haya alerta, las `SOLICITUD` se deniegan.
+- [x] Leer en `componente` el estado de WM_W y OpenWeather y mostrar sus mensajes en el panel.
+- [x] Recoger las altas y bajas que hace el Registry (cambios de `registrada`). (Hecho en el bloque 3: `sincronizar` cada 2 s.)
 
 ### Bloque 11. Despliegue en AWS (2 h) 🔴
 - [ ] Copia de seguridad de `central.db` en AWS **antes** de migrar.

@@ -283,6 +283,10 @@ para cada WS:
       quitar la causa CLIMA; auditar CANCELACION_ALERTA
       si no le queda ninguna otra causa → ACTIVAR
 ```
+- Lo hace `LectorClima`, en un hilo propio, cada segundo. Si la BD falla, se mantienen las causas que haya.
+- La causa `CLIMA` **no se guarda en la BD**: su memoria es la propia tabla `clima`. Tras reiniciar la Central, la primera lectura (en 1 s) vuelve a ponerla.
+- Las órdenes (`BLOQUEAR`/`ACTIVAR`) solo se envían a WS con clave. Las demás las recibirán con el `CLAVE_OK` cuando se conecten (bloque 7).
+- El mismo hilo lee los latidos `WM_W` y `OPENWEATHER` y avisa **solo al cambiar**, en el log, el panel y la auditoría: *"WM_W no envía datos del clima"* / *"…vuelve a enviar"* (vivo = PUT de hace menos de 15 s; si no llegan, también puede ser API_Central la que está caída) y *"OpenWeather no disponible"* / *"…restablecido"*. En los dos casos se mantiene la última alerta conocida (D14).
 
 ---
 
