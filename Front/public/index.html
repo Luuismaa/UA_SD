@@ -23,7 +23,7 @@
     --purple: #6d28d9;
     --purple-bg: #ede9fe;
   }
-  
+
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -125,6 +125,12 @@
     font-size: 11px;
     font-weight: 700;
     white-space: nowrap;
+  }
+  .badge-msg {
+    white-space: normal;
+    border-radius: 6px;
+    padding: 3px 8px;
+    line-height: 1.3;
   }
   .b-ok { background: var(--ok-bg); color: var(--ok); }
   .b-warn { background: var(--warn-bg); color: var(--warn); }
@@ -391,6 +397,7 @@
 <script>
 const INTERVALO_MS = 2000;
 const TIMEOUT_MS = 4000;
+const MSG_OPENWEATHER_NO_DISPONIBLE = "Imposible acceder al clima. Conexión con OpenWeather no disponible.";
 
 let apiBase = "";
 let pausado = false;
@@ -419,6 +426,32 @@ function esc(v) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function etiquetaWs(idWs) {
+  const s = String(idWs || "").trim();
+  return /^WS/i.test(s) ? s : `WS ${s}`;
+}
+
+function fmtErrorWs(idWs, err) {
+  const ws = etiquetaWs(idWs);
+  if (err === "MENSAJES_NO_COMPRENSIBLES") {
+    return `Imposible conectar con ${ws}. Mensajes no comprensibles.`;
+  }
+  if (err === "SIN_CLAVE") {
+    return `${ws} sin claves (revocadas)`;
+  }
+  return `${ws}: ${err}`;
+}
+
+function fmtErrorClima(err, ciudad) {
+  if (err === "OPENWEATHER_NO_DISPONIBLE") {
+    return MSG_OPENWEATHER_NO_DISPONIBLE;
+  }
+  if (err === "CIUDAD_NO_ENCONTRADA") {
+    return `Ciudad ${ciudad || "?"} no encontrada`;
+  }
+  return String(err);
 }
 
 function fmtHora(iso) {
@@ -490,6 +523,10 @@ function renderComponentes(resSistema, apiEstado) {
       ? `<span class="badge b-warn">BD no disponible (503)</span>`
       : `<span class="badge b-err">Caída / Sin conexión</span>`;
 
+  const owDetalle = s?.openweather?.ok === false
+    ? MSG_OPENWEATHER_NO_DISPONIBLE
+    : (s?.openweather?.detalle || "Sin datos");
+
   const tarjetas = [
     {
       nombre: "API_Central",
@@ -522,7 +559,7 @@ function renderComponentes(resSistema, apiEstado) {
       nombre: "OpenWeather",
       badge: s ? badgeEstadoComponente(s.openweather?.ok, "Disponible", "No disponible", "Desconocido (WM_W inactivo)")
                : `<span class="badge b-unk">Desconocido</span>`,
-      detalle: s?.openweather?.detalle || "Sin datos",
+      detalle: owDetalle,
       latido: s?.openweather?.ultimoLatido ? `Último dato: ${fmtHora(s.openweather.ultimoLatido)}` : ""
     }
   ];
@@ -574,7 +611,7 @@ function renderBanners(resSistema, apiEstado) {
     } else if (s.openweather && s.openweather.ok === false) {
       banners.push({
         tipo: "warn",
-        texto: `OpenWeather no está disponible según WM_W. Se mantiene la última alerta meteorológica conocida.`
+        texto: `${MSG_OPENWEATHER_NO_DISPONIBLE} Se mantiene la última alerta meteorológica conocida.`
       });
     }
   }
@@ -590,26 +627,50 @@ function renderBanners(resSistema, apiEstado) {
 function renderIncidencias(estaciones, climas) {
   const lista = [];
   for (const e of estaciones) {
+    const ws = etiquetaWs(e.id);
+    const causas = Array.isArray(e.causasFS) ? e.causasFS : [];
+
     if (e.estado === "FUGA") {
-      lista.push({ tipo: "err", texto: `${e.id}: FUGA detectada` });
+      lista.push({ tipo: "err", texto: `${ws}: FUGA detectada` });
+    }
+    if (e.estado === "FUERA_SERVICIO") {
+      const causasTxt = causas.length
+        ? ` (${causas.map(c => ETIQ_CAUSA[c] || c).join(" · ")})`
+        : "";
+      lista.push({
+        tipo: "warn",
+        texto: `${ws} no disponible. WS fuera de servicio.${causasTxt}`
+      });
     }
     if (e.error) {
-      lista.push({ tipo: "err", texto: `${e.id}: ${e.error}` });
+      const tipoErr = e.error === "SIN_CLAVE" ? "purple" : "err";
+      lista.push({ tipo: tipoErr, texto: fmtErrorWs(e.id, e.error) });
     }
-    if (e.revocada || (Array.isArray(e.causasFS) && e.causasFS.includes("REVOCADA"))) {
-      lista.push({ tipo: "purple", texto: `${e.id}: Claves revocadas (pendiente de REAUTH)` });
+    if (e.error !== "SIN_CLAVE" && (e.revocada || causas.includes("REVOCADA"))) {
+      lista.push({ tipo: "purple", texto: `${ws} sin claves (revocadas)` });
     }
     if (e.token && e.token.estado === "CADUCADO") {
-      lista.push({ tipo: "warn", texto: `${e.id}: Token caducado` });
+      lista.push({ tipo: "warn", texto: `${ws}: Token caducado` });
     }
   }
+
+  let avisoOpenWeatherAnadido = false;
   for (const c of climas) {
     if (c.alerta) {
       const temp = c.temperatura !== null && c.temperatura !== undefined ? ` (${fmtNum(c.temperatura, " °C")})` : "";
       lista.push({ tipo: "warn", texto: `${c.idWS}: Alerta ${c.motivo || "CLIMA"} en ${c.ciudad}${temp}` });
     }
     if (c.error) {
-      lista.push({ tipo: "err", texto: `${c.idWS} (${c.ciudad}): ${c.error}` });
+      if (c.error === "OPENWEATHER_NO_DISPONIBLE") {
+        if (!avisoOpenWeatherAnadido) {
+          lista.push({ tipo: "err", texto: MSG_OPENWEATHER_NO_DISPONIBLE });
+          avisoOpenWeatherAnadido = true;
+        }
+      } else if (c.error === "CIUDAD_NO_ENCONTRADA") {
+        lista.push({ tipo: "err", texto: `${c.idWS}: ${fmtErrorClima(c.error, c.ciudad)}` });
+      } else {
+        lista.push({ tipo: "err", texto: `${c.idWS} (${c.ciudad}): ${c.error}` });
+      }
     }
   }
 
@@ -669,7 +730,7 @@ function renderEstaciones(estaciones) {
         ? `<div><span class="badge b-err">ALERTA ${esc(c.motivo || "CLIMA")}</span></div>`
         : `<div><span class="badge b-ok">Apto</span></div>`;
       const errClima = c.error
-        ? `<div><span class="badge b-warn">${esc(c.error)}</span></div>`
+        ? `<div style="margin-top:3px;"><span class="badge badge-msg b-warn">${esc(fmtErrorClima(c.error, c.ciudad))}</span></div>`
         : "";
       climaHtml = `
         <div><strong>${esc(c.ciudad)}</strong> · ${esc(temp)}${cond}</div>
@@ -677,9 +738,10 @@ function renderEstaciones(estaciones) {
       `;
     }
 
+    const errWsCls = e.error === "SIN_CLAVE" ? "b-purple" : "b-err";
     const ipErrHtml = `
       <div class="mono">${esc(e.ip || "—")}</div>
-      ${e.error ? `<div style="margin-top:3px;"><span class="badge b-err">${esc(e.error)}</span></div>` : ""}
+      ${e.error ? `<div style="margin-top:3px;"><span class="badge badge-msg ${errWsCls}">${esc(fmtErrorWs(e.id, e.error))}</span></div>` : ""}
     `;
 
     return `
@@ -717,7 +779,7 @@ function renderClima(climas) {
       ? `<span class="badge b-err">ALERTA ${esc(c.motivo || "CLIMA")}</span>`
       : `<span class="badge b-ok">Apto</span>`;
     const err = c.error
-      ? `<div style="margin-top:3px;"><span class="badge b-warn">${esc(c.error)}</span></div>`
+      ? `<div style="margin-top:3px;"><span class="badge badge-msg b-warn">${esc(fmtErrorClima(c.error, c.ciudad))}</span></div>`
       : "";
     return `
       <tr>
@@ -835,7 +897,6 @@ async function actualizar() {
       fetchApi(qAud)
     ]);
 
-    // Si alguno responde 200, API_Central está operativa; si todos fallan, tomamos el error de /api/sistema
     const apiOk = rSis.ok || rEst.ok || rCli.ok;
     const apiEstado = apiOk ? { ok: true, status: 200 } : rSis;
 
