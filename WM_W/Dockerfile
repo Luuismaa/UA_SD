@@ -9,7 +9,7 @@ FROM eclipse-temurin:17-jre
 WORKDIR /app
 COPY --from=builder /build/WM_W/target/WM_W.jar app.jar
 
-# El fichero ciudades.txt no se incluye en la imagen; debe montarse por volumen
-ENV FICHERO_CIUDADES=/app/ciudades.txt
+# La carpeta /clima debe montarse por volumen (contiene ciudades.txt)
+ENV FICHERO_CIUDADES=/clima/ciudades.txt
 
 ENTRYPOINT ["java", "-jar", "app.jar"]
