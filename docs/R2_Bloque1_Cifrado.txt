@@ -1,0 +1,116 @@
+WATERMANAGEMENT R2 - BLOQUE 1: CIFRADO SIMÉTRICO (common/security)
+====================================================================
+
+Qué hace
+--------
+Una clase compartida, Cifrado, que cifra y descifra los mensajes entre WM_Central y las WS
+con AES-256-GCM. La usan los dos extremos (Central por un lado, Monitor y Engine por el otro),
+así todos cifran exactamente igual.
+
+  Ficheros:
+    common/src/main/java/wm/common/security/Cifrado.java
+    common/src/main/java/wm/common/security/MensajeNoComprensibleException.java
+
+
+Qué problema resuelve
+---------------------
+1. Confidencialidad: los mensajes de Kafka viajan en claro. Cualquiera con acceso a la red o
+   al broker podría leer la telemetría o INYECTAR órdenes falsas ("INICIAR#WS-03#...").
+   La guía exige cifrar TODOS los mensajes entre la Central y las WS (topics y sockets).
+2. Integridad (MITM): si alguien modifica un mensaje por el camino, hay que notarlo.
+3. Clave distinta en un extremo: la guía exige que, si la clave cambia solo en un lado, se
+   produzca una incidencia visible ("Mensajes no comprensibles") y no se procese basura.
+
+
+Cómo lo hemos implementado
+--------------------------
+Algoritmo: AES-256 en modo GCM ("AES/GCM/NoPadding").
+
+Formato de un mensaje cifrado (es texto, cabe en un String de Kafka y en una trama):
+
+    "ENC#" + Base64( IV[12 bytes] | texto cifrado | tag[16 bytes] )
+
+  - ENC#   marca que va cifrado (decisión D8).
+  - IV     12 bytes aleatorios NUEVOS en cada mensaje (SecureRandom). Así el mismo texto
+           nunca da el mismo cifrado (LATIDO#WS-03 cada segundo no deja ver patrones).
+           No es secreto: viaja con el mensaje porque el receptor lo necesita.
+  - tag    16 bytes que calcula GCM a partir del mensaje Y de la clave: es como un LRC
+           que solo puede calcular quien tiene la clave.
+  - Base64 pasa los bytes a texto. Sin él, un byte 0x03 del cifrado se tomaría por ETX y
+           rompería las tramas. Su alfabeto no tiene '#', así que no rompe CODIGO#campo.
+
+Métodos públicos:
+  generarClave()              -> clave AES-256 nueva y aleatoria, en Base64 (32 bytes).
+                                 La usa la Central al autenticar una WS.
+  cifrar(texto, clave)        -> "ENC#...". IV nuevo + AES-GCM + juntar + Base64 + prefijo.
+  descifrar(mensaje, clave)   -> texto en claro, o MensajeNoComprensibleException.
+  estaCifrado(mensaje)        -> ¿empieza por "ENC#"? (para el topic solicitarRiego).
+
+Cómo resuelve cada problema:
+  - Confidencialidad: sin la clave no se puede leer nada.
+  - Integridad y clave distinta: al descifrar, GCM recalcula el tag con NUESTRA clave
+    ANTES de devolver nada. Si no coincide con el recibido (otra clave o un bit cambiado),
+    lanza AEADBadTagException, que convertimos en MensajeNoComprensibleException.
+    Nunca se devuelve basura: o el mensaje es exactamente el original, o hay excepción.
+  - Quien llama a descifrar() está OBLIGADO por el compilador a tratar la excepción
+    (es checked): ahí mostrará "Mensajes no comprensibles" en vez de caerse el hilo.
+
+Dos tipos de error, a propósito:
+  - MensajeNoComprensibleException -> problema de COMUNICACIÓN (lo que manda el otro).
+    Se muestra al usuario y el sistema sigue funcionando.
+  - IllegalArgumentException       -> NUESTRA clave está mal (no es Base64 o no mide 32
+    bytes). Es un error de programación o de configuración, no de la red.
+
+Detalles que el profesor puede preguntar:
+  - "AES" a secas en Cipher.getInstance usa ECB (deja ver patrones). Por eso se escribe
+    siempre "AES/GCM/NoPadding". GCM no necesita relleno.
+  - Se crea un Cipher nuevo en cada llamada porque Cipher no se puede compartir entre
+    hilos. SecureRandom sí se puede compartir: es un único objeto estático.
+  - SecureRandom y no Random/Math.random(): estos son predecibles.
+  - Nunca se repite un IV con la misma clave: con 12 bytes aleatorios por mensaje, la
+    probabilidad de repetirlo con nuestro volumen de mensajes es despreciable.
+  - Las claves no están en el código: se generan en ejecución con generarClave().
+  - GCM NO evita que alguien capture un mensaje válido y lo reenvíe más tarde (replay).
+    Haría falta una marca de tiempo o un número de secuencia dentro del texto cifrado.
+
+
+Por qué AES-256-GCM (para la memoria)
+-------------------------------------
+  DES / 3DES          NO: obsoletos (clave corta, lentos).
+  AES-ECB             NO: el mismo texto da el mismo cifrado (deja ver patrones).
+  AES-CBC             NO: no detecta alteraciones ni claves erróneas (devuelve basura).
+                      Habría que añadir un HMAC con una segunda clave.
+  ChaCha20-Poly1305   Válido (también AEAD). Pensado para equipos sin aceleración AES.
+  AES-256-GCM         ELEGIDO: AEAD (confidencialidad + integridad + detecta clave errónea
+                      en una sola operación), estándar NIST, acelerado por hardware, viene
+                      en el JDK sin librerías y es el que usa el propio TLS 1.3.
+
+
+Cómo se usa (para Jaime y para los bloques siguientes)
+-------------------------------------------------------
+  // Central, al autenticar una WS que necesita clave nueva:
+  String clave = Cifrado.generarClave();          // se guarda en la BD y va en AUTH_OK
+
+  // Quien envía:
+  producer.send(topic, idWS, Cifrado.cifrar("TELEMETRIA#WS-03#12.4#186.0", clave));
+
+  // Quien recibe:
+  try {
+      String texto = Cifrado.descifrar(record.value(), claveDeEsaWS);
+      ... procesar texto como en la R1 ...
+  } catch (MensajeNoComprensibleException e) {
+      ... "Mensajes no comprensibles" (solo al cambiar de estado, para no repetirlo) ...
+  }
+
+
+Comprobaciones realizadas (pruebas locales, no incluidas en el repositorio)
+-------------------------------------------------------------------------
+  1. Cifrar y descifrar con la misma clave devuelve el original (con tildes).
+  2. Descifrar con otra clave        -> MensajeNoComprensibleException.
+  3. Un bit alterado (MITM)          -> MensajeNoComprensibleException.
+  4. El mismo texto dos veces        -> cifrados distintos (IV aleatorio).
+  5. Mensaje en claro (sin ENC#)     -> MensajeNoComprensibleException.
+  6. Basura con el prefijo ENC#      -> MensajeNoComprensibleException.
+  7. Las claves miden 32 bytes y son distintas entre sí.
+  8. Clave mal formada o nula        -> IllegalArgumentException.
+  9. Ni la clave ni el cifrado contienen '#' (no rompen los mensajes CODIGO#campo).

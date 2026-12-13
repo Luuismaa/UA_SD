@@ -29,6 +29,9 @@
   .b-regar { background: #2e7d32; }
   .b-bloquear { background: #e67e22; }
   .b-activar { background: #1d6fb8; }
+  .b-revocar { background: #7b2cbf; }
+  button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+  .causas { font-size: 12px; font-weight: normal; }
   #mensaje { font-size: 14px; margin-left: 8px; }
 
   /* Tabla de estaciones */
@@ -80,7 +83,7 @@
     <h2>Estaciones de riego</h2>
     <table>
       <thead>
-        <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Acciones</th></tr>
+        <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Clima</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Acciones</th></tr>
       </thead>
       <tbody id="tabla"></tbody>
     </table>
@@ -101,6 +104,9 @@
     FUERA_SERVICIO: 'Fuera de Servicio',
     DESCONECTADA: 'Desconectada'
   };
+
+  // Por qué está fuera de servicio (D11): el estado solo dice FUERA_SERVICIO
+  const CAUSAS = { MANUAL: 'bloqueada', CLIMA: 'alerta meteorológica', REVOCADA: 'claves revocadas' };
 
   // Los textos (p. ej. la ubicación) llegan desde las estaciones: se escapan para que
   // nadie pueda colar HTML en el panel
@@ -124,6 +130,8 @@
   function pintar(datos) {
     document.getElementById('conexion').textContent =
       'Kafka: ' + (datos.kafka ? 'conectado ✔' : 'NO disponible ✖') +
+      '  ·  WM_W: ' + (datos.wmw ? 'enviando clima ✔' : 'sin datos ✖') +
+      '  ·  OpenWeather: ' + (datos.openweather === null ? '?' : datos.openweather ? 'OK ✔' : 'NO disponible ✖') +
       '  ·  actualizado ' + new Date().toLocaleTimeString();
 
     // Resumen: cuántas estaciones hay en cada estado
@@ -138,7 +146,8 @@
       <tr class="${e.estado}">
         <td><b>${escapar(e.id)}</b></td>
         <td>${escapar(e.ubicacion)}</td>
-        <td><b>${NOMBRES[e.estado]}</b>${e.bloqueada && e.estado !== 'FUERA_SERVICIO' ? ' (bloqueada)' : ''}</td>
+        <td><b>${NOMBRES[e.estado]}</b>${e.causas.length ? '<br><span class="causas">' + e.causas.map(c => CAUSAS[c] || escapar(c)).join(' · ') + '</span>' : ''}${e.error ? '<br>⚠ ' + escapar(e.error) : ''}</td>
+        <td>${pintarClima(e.clima)}</td>
         <td class="num">${e.estado === 'REGANDO' ? e.caudal.toFixed(1) : '–'}</td>
         <td class="num">${e.volumen.toFixed(1)}</td>
         <td>${escapar(e.operario) || '–'}</td>
@@ -146,6 +155,7 @@
           <button class="b-regar" onclick="accion('iniciar', '${escapar(e.id)}')">Regar</button>
           <button class="b-bloquear" onclick="accion('bloquear', '${escapar(e.id)}')">Bloquear</button>
           <button class="b-activar" onclick="accion('activar', '${escapar(e.id)}')">Activar</button>
+          <button class="b-revocar" onclick="accion('revocar', '${escapar(e.id)}')" ${e.revocada ? 'disabled title="Ya revocada: espera un REAUTH desde su menú"' : ''}>Revocar claves</button>
         </td>
       </tr>`).join('');
 
@@ -156,9 +166,20 @@
     if (abajo) caja.scrollTop = caja.scrollHeight;
   }
 
+  // "Alicante,ES · 14.2 °C · Clear", con la alerta y el error (si los hay) debajo
+  function pintarClima(c) {
+    if (!c) return '<span class="causas">–</span>';
+    let t = escapar(c.ciudad) + (c.temperatura !== null ? ' · ' + c.temperatura.toFixed(1) + ' °C' : '') +
+            (c.condicion ? ' · ' + escapar(c.condicion) : '');
+    if (c.alerta) t += '<br><b>⚠ ' + escapar(c.motivo || 'ALERTA') + '</b>';
+    if (c.error) t += '<br><span class="causas">sin datos nuevos: ' + escapar(c.error) + '</span>';
+    return t;
+  }
+
   // Envía una orden del punto 11 a una estación o a TODAS
   async function accion(tipo, id) {
     if (id === 'TODAS' && !confirm('¿Seguro que quieres ' + tipo + ' TODAS las estaciones?')) return;
+    if (tipo === 'revocar' && !confirm('¿Revocar las claves de ' + id + '? Quedará fuera de servicio hasta que su operario haga REAUTH desde el menú del Monitor.')) return;
     const cuerpo = new URLSearchParams({ accion: tipo, id: id, duracion: document.getElementById('duracion').value });
     const mensaje = document.getElementById('mensaje');
     try {

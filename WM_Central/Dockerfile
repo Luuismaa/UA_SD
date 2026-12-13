@@ -17,14 +17,23 @@ COPY --from=build /src/WM_Central/target/WM_Central.jar app.jar
 # Carpeta de la BD. Se monta aquí un volumen Docker para que central.db sobreviva a reinicios y despliegues
 RUN mkdir -p /data
 
+# Carpeta del keystore TLS (se monta aquí desde el servidor; ver KEYSTORE_PATH)
+RUN mkdir -p /certs
+
 # Parámetros por variables de entorno (nada fijo en el código):
 #   PUERTO_SOCKETS  puerto donde escucha a los Monitors (hay que abrirlo en el Security Group de AWS)
 #   KAFKA_BROKER    host:puerto de Kafka (obligatoria)
 #   RUTA_DB         archivo SQLite
 #   PUERTO_WEB      panel web de la Central (http://IP:PUERTO_WEB), también abierto en el Security Group
+#   KEYSTORE_PATH   keystore TLS de la Central (clave privada + certificado). NO va dentro de la imagen
+#                   (la imagen es pública en Docker Hub): se monta desde el servidor como volumen
+#                   de solo lectura -> docker run -v /home/ubuntu/certs:/certs:ro ...
+#   KEYSTORE_PASSWORD  contraseña del keystore (obligatoria, sin valor por defecto). Se pasa al
+#                   arrancar con -e o con --env-file, nunca escrita en el Dockerfile ni en Git.
 ENV PUERTO_SOCKETS=5050 \
     RUTA_DB=/data/central.db \
-    PUERTO_WEB=8080
+    PUERTO_WEB=8080 \
+    KEYSTORE_PATH=/certs/central-keystore.p12
 EXPOSE 5050 8080
 
 # Sin pantalla en el contenedor: no hay ventana, la Central se maneja desde el panel web

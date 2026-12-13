@@ -1,0 +1,13 @@
+{
+  "name": "wm-registry",
+  "version": "2.0.0",
+  "description": "Servicio de registro y gestión de tokens para estaciones WS",
+  "main": "appRegistry.js",
+  "scripts": {
+    "start": "node appRegistry.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "express": "^4.21.2"
+  }
+}

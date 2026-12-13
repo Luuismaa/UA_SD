@@ -1,0 +1,5 @@
+# Asignación de estaciones a ciudades para WM_W (formato: WS-XX=Ciudad,Pais)
+# Recomendación: máximo 3 ciudades distintas para mantener margen bajo 60 req/min en OpenWeather
+WS-01=Alicante,ES
+WS-02=Madrid,ES
+WS-03=Alicante,ES

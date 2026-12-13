@@ -1,6 +1,7 @@
 package wm.fo;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
@@ -30,6 +31,7 @@ import javax.swing.JTextArea;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
 import wm.common.kafka.Topics;
@@ -133,6 +135,7 @@ public class WM_FO extends JFrame{
             }
         };
         JTable tablaWS = new JTable(modelTabla);
+        tablaWS.setDefaultRenderer(Object.class, new RenderizadorEstadoWS());
         JScrollPane scrollTabla = new JScrollPane(tablaWS);
         scrollTabla.setBorder(BorderFactory.createTitledBorder("Red Global de Estaciones (WS)"));
         
@@ -176,7 +179,11 @@ public class WM_FO extends JFrame{
                     
                     // Si estamos en modo fichero, continuar al siguiente a los 4 segundos
                     if (lineasFichero != null && indiceFichero < lineasFichero.size()) {
-                        executorFichero.schedule(this::programarSiguienteOrden, 4, TimeUnit.SECONDS);
+                        executorFichero.schedule(
+                            () -> SwingUtilities.invokeLater(this::programarSiguienteOrden),
+                            4,
+                            TimeUnit.SECONDS
+                        );
                     }
                 }
             }
@@ -186,8 +193,12 @@ public class WM_FO extends JFrame{
                 lblEstadoRiego.setText("Estado: Finalizado");
                 lblEstadoRiego.setForeground((Color.BLACK));
                 //Continuar 4s DESPUÉS de que concluya el riego
-                if(lineasFichero != null && indiceFichero < lineasFichero.size()){
-                     executorFichero.schedule(this::programarSiguienteOrden, 4, TimeUnit.SECONDS);
+                if(lineasFichero != null){
+                    executorFichero.schedule(
+                        () -> SwingUtilities.invokeLater(this::programarSiguienteOrden),
+                        4,
+                        TimeUnit.SECONDS
+                    );
                 }
             }
             case Topics.FUGA_RIEGO -> {
@@ -211,6 +222,11 @@ public class WM_FO extends JFrame{
     }
     private void actualizarEstadoGlobalWS(String mensaje){
         ultimoLatidoCentral = System.currentTimeMillis();
+        //Ahora si se borra el mensaje al reconectar
+        if(lblEstadoRiego.getText().equals("Imposible conectar con WM_Central")){
+            lblEstadoRiego.setText("Estado: conexión con WM_Central recuperada");
+            lblEstadoRiego.setForeground(Color.BLACK);
+        }
         // Formato: ESTADO_WS#idWS#ubicacion#estado
         String[] partes = mensaje.split("#");
         if(partes.length >=4){
@@ -270,26 +286,79 @@ public class WM_FO extends JFrame{
         }
     }
     private void programarSiguienteOrden(){
-        if(indiceFichero >= lineasFichero.size()){
-            SwingUtilities.invokeLater(() -> log("[FICHERO] Finalizada la ejecución del archivo"));
-            lineasFichero=null;
+        // Garantizar que este método se ejecuta en el hilo de Swing
+        if(!SwingUtilities.isEventDispatchThread()){
+            SwingUtilities.invokeLater(this::programarSiguienteOrden);
             return;
         }
-        String linea = lineasFichero.get(indiceFichero);
-        indiceFichero++;
-        String[] partes = linea.split("#");
-        // Formato esperado en fichero: WS-03#60
-        if(partes.length >=2){
-            String idWS = partes[0];
-            int duracion = Integer.parseInt(partes[1]);
-            SwingUtilities.invokeLater(() -> log("[FICHERO] Solicitando riego en " + idWS + "por " + duracion +"s"));
+        // Si no hay ningún fichero cargado, no hacemos nada
+        if(lineasFichero == null){
+            return;
+        }
+        // Avanzar por las líneas hasta encontrar una orden válida
+        while(indiceFichero < lineasFichero.size()){
+            int numeroOrden = indiceFichero + 1;
+            String linea = lineasFichero.get(indiceFichero);
+            indiceFichero++;
+            String[] partes = linea.split("#", -1);
+            // Formato esperado: WS-03#60
+            if(partes.length < 2){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: formato incorrecto");
+                continue;
+            }
+            String idWS = partes[0].trim();
+            int duracion;
+            try{
+                duracion = Integer.parseInt(partes[1].trim());
+            }
+            catch(NumberFormatException e){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: duración no numérica");
+                continue;
+            }
+            if(idWS.isEmpty() || duracion <= 0){
+                log("[FICHERO] Orden " + numeroOrden + " ignorada: estación o duración no válida");
+                continue;
+            }
+            log("[FICHERO] Solicitando riego en " + idWS + " por " + duracion + "s");
+            // Esperar al RESUMEN o DENEGADA antes de continuar
             kafkaManager.solicitarRiego(idWS, duracion);
+            return;
         }
-        else{
-            //Si hay una linea con formato incorrecto salta de inmediato a la siguiente
-            programarSiguienteOrden();
-        }
+        // No quedan más órdenes: finalizar el modo fichero
+        log("[FICHERO] Finalizada la ejecución del archivo");
+        lineasFichero = null;
+        indiceFichero = 0;
     }
+
+    // Renderizador de filas según el estado de cada estación
+private class RenderizadorEstadoWS extends DefaultTableCellRenderer {
+    @Override
+    public Component getTableCellRendererComponent(
+            JTable table, Object value, boolean isSelected,
+            boolean hasFocus, int row, int column) {
+        Component c = super.getTableCellRendererComponent(
+                table, value, isSelected, hasFocus, row, column);
+        if(!isSelected){
+            String estado = String.valueOf(table.getValueAt(row, 2));
+            switch(estado){
+                case "DISPONIBLE" ->
+                    c.setBackground(new Color(144, 238, 144));
+                case "REGANDO" ->
+                    c.setBackground(new Color(50, 205, 50));
+                case "FUGA" ->
+                    c.setBackground(new Color(255, 99, 71));
+                case "FUERA_SERVICIO" ->
+                    c.setBackground(Color.ORANGE);
+                case "DESCONECTADA" ->
+                    c.setBackground(Color.LIGHT_GRAY);
+                default ->
+                    c.setBackground(Color.WHITE);
+            }
+            c.setForeground(Color.BLACK);
+        }
+        return c;
+    }
+}
 
     private void log(String mensaje){
         txtLog.append("[" + LocalTime.now().withNano(0) + "]" + mensaje + "\n");

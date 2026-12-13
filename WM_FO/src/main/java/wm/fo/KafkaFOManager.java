@@ -1,4 +1,6 @@
 package wm.fo;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Properties;
@@ -18,6 +20,8 @@ import wm.common.kafka.Topics;
 public class KafkaFOManager{
     private final String broker;
     private final String idFO;
+    //IP de este FO: va en cada SOLICITUD para la auditoría de la Central (Kafka no le dice quién publica)
+    private final String ipFO;
     private KafkaProducer <String, String> producer;
     private KafkaConsumer <String, String> consumer;
     private volatile boolean running = true;
@@ -25,7 +29,46 @@ public class KafkaFOManager{
     public KafkaFOManager(String broker, String idFO){
         this.broker = broker;
         this.idFO= idFO;
+        this.ipFO = detectarIp(broker);
+        System.out.println("[KAFKA FO] IP de este operario: " + (ipFO != null ? ipFO : "desconocida"));
         initProducer();
+    }
+
+    /**
+     * La IP con la que este equipo sale hacia el broker de Kafka.
+     *
+     * Un equipo puede tener varias IPs (wifi, cable, Docker...). La buena es la de la interfaz por
+     * la que se llega al broker. Truco: "conectar" un socket UDP al broker. En UDP connect() no
+     * envía nada por la red; solo hace que el sistema elija la ruta, y getLocalAddress() dice qué
+     * IP local usaría. compose-fo.yml usa network_mode: host, así que es la IP real del PC.
+     * Se puede forzar con la variable FO_IP.
+     *
+     * @return la IP, o null si no se puede averiguar (la SOLICITUD irá entonces sin IP, 4 campos)
+     */
+    private static String detectarIp(String broker){
+        String forzada = System.getenv("FO_IP");
+        if(forzada != null && !forzada.isBlank()){
+            return forzada.trim();
+        }
+        try(DatagramSocket udp = new DatagramSocket()){
+            //broker = "host:puerto" (si hay varios separados por comas, vale el primero)
+            String primero = broker.split(",")[0].trim();
+            int dosPuntos = primero.lastIndexOf(':');
+            String host = dosPuntos > 0 ? primero.substring(0, dosPuntos) : primero;
+            int puerto = dosPuntos > 0 ? Integer.parseInt(primero.substring(dosPuntos + 1)) : 9092;
+            udp.connect(InetAddress.getByName(host), puerto);
+            InetAddress local = udp.getLocalAddress();
+            if(local != null && !local.isAnyLocalAddress()){
+                return local.getHostAddress();
+            }
+        }catch(Exception e){
+            //Sin red o broker sin resolver: se intenta con la IP del nombre del equipo
+        }
+        try{
+            return InetAddress.getLocalHost().getHostAddress();
+        }catch(Exception e){
+            return null;
+        }
     }
     private void initProducer(){
         Properties props = new Properties();
@@ -80,8 +123,10 @@ public class KafkaFOManager{
         hilo.start();
     }
     public void solicitarRiego(String idWS, int duracionSegundos){
-        //Formato del mensaje: idFO#idWS#duracion
-        String mensaje = String.format("SOLICITUD#%s#%s#%d", idFO, idWS, duracionSegundos);
+        //Formato del mensaje (R2): SOLICITUD#idFO#idWS#duracion#ipFO. Va en claro: los FO no tienen
+        //clave (lo que se cifra es lo que va entre la Central y las WS). Sin IP, los 4 campos de la R1
+        String mensaje = String.format("SOLICITUD#%s#%s#%d", idFO, idWS, duracionSegundos)
+                + (ipFO != null ? "#" + ipFO : "");
         ProducerRecord<String, String> record = new ProducerRecord<>(Topics.SOLICITAR_RIEGO, idWS, mensaje);
         producer.send(record);
     }

@@ -1,0 +1,15 @@
+services:
+  wm-w:
+    build:
+      context: .
+      dockerfile: WM_W/Dockerfile
+    container_name: wm-w
+    stdin_open: true
+    tty: true
+    env_file:
+      - .env
+    environment:
+      - FICHERO_CIUDADES=/clima/ciudades.txt
+    volumes:
+      - ./clima:/clima
+    restart: unless-stopped
