@@ -1,216 +1,238 @@
-# WaterManagement — Guía de despliegue para la corrección
+# WaterManagement — Guía de despliegue (Release 2)
 
-Escenario de la corrección (Figura 4 del enunciado):
+## Dónde va cada cosa
 
 | Dónde | Qué | Dirección |
 |---|---|---|
-| **AWS** (EC2 `Broker-Kafka`) | Kafka | `18.211.92.44:9092` |
-| **AWS** (EC2 `WM-Central`) | WM_Central + SQLite | sockets `184.194.154.93:5050` · panel web **http://184.194.154.93:8080** |
-| **PC LAB 1** | WM_FO (1) y WM_FO (2) | se conectan a Kafka |
-| **PC LAB 2** | WM_WS (1) y WM_WS (2) = Monitor + Engine | Monitor → Central (sockets) · Engine → Kafka |
+| **AWS** EC2 `Broker-Kafka` | Kafka | `18.211.92.44:9092` |
+| **AWS** EC2 `WM-Central` (`compose-cloud.yml`) | WM_Central + WM_Registry + API_Central + Front + SQLite | `184.194.154.93`: **5050** socket TLS · **8080** panel de la Central · **8443** Registry (HTTPS) · **3000** API_Central · **8081** Front |
+| **PC LAB 1** | WM_FO (1..n) + WM_W | FO → Kafka · WM_W → OpenWeather y API_Central |
+| **PC LAB 2** | WM_WS (1..n) = Monitor + Engine | Monitor → Registry (HTTPS) y Central (TLS) · Engine → Kafka |
 
 ```
- PC LAB 1                          AWS                              PC LAB 2
- WM_FO ──────── Kafka 18.211.92.44:9092 ◄───── Engine (WM_WS_E)
- WM_FO ────────┘        ▲                       │ socket (SALUD)
-                        │                       ▼
-                WM_Central 184.194.154.93 ◄── Monitor (WM_WS_M)
-                 :5050 sockets  :8080 panel web
+ PC LAB 1                                AWS                                           PC LAB 2
+ WM_FO ─────────────► Kafka 18.211.92.44:9092 ◄──────────────────────────── Engine (WM_WS_E)
+                                ▲                                                │ socket local
+ WM_W ── OpenWeather            │                                                ▼
+   └──── HTTP :3000 ──┐   EC2 WM-Central 184.194.154.93 (docker compose) ◄──── Monitor (WM_WS_M)
+                      ├─► api-central :3000 ┐                          TLS :5050 │ HTTPS :8443
+ Navegador ── :8081 ──┼─► front       :8081 │ volumen central-datos            │
+ Navegador ── :8080 ──┼─► central :5050 :8080├─► /data/central.db (SQLite) ◄────┘
+                      └─► registry :8443    ┘
 ```
 
-Las IP son **Elastic IP**: no cambian aunque el Learner Lab apague y encienda las máquinas.
+Las IP son **Elastic IP**: no cambian aunque el Learner Lab apague y encienda las máquinas. Los certificados
+TLS llevan la IP de la Central dentro: si la IP cambiase, habría que regenerarlos (sección 1).
+
+**Qué hay en Git y qué no.** En el repo están el código, los Dockerfile, los compose y los scripts. **Nunca**
+las contraseñas ni las claves privadas: esas se generan con `scripts/preparar_cloud.sh` en la carpeta
+`desplegar/` (ignorada por Git) y se copian a mano al servidor y a los laboratorios.
 
 ---
 
-## 0. El día antes
+## 1. Preparar los secretos (una vez, en el portátil)
 
-1. Todo el código bueno en **`master`** y push → en GitHub, pestaña **Actions**, los tres trabajos en verde
-   (imágenes `luuiss/wm-central`, `luuiss/wm-ws`, `luuiss/wm-fo` en Docker Hub).
-2. Actualizar la Central de AWS con la última imagen (sección 5).
-3. Ensayar el escenario completo (secciones 1 a 4) y el guion de la sección 6.
-4. En cada PC del laboratorio que se vaya a usar: tener **Docker** instalado y descargar las imágenes de antemano
-   (`docker pull luuiss/wm-ws:latest` y `docker pull luuiss/wm-fo:latest`).
-
----
-
-## 1. Parte cloud (AWS) — llega ya desplegada
-
-1. **AWS Academy → Learner Lab → `Start Lab`**. Esperar a que el punto junto a "AWS" esté **verde**
-   (la sesión dura ~4 h; al caducar las máquinas se paran y se vuelven a encender con `Start Lab`).
-2. Pulsar **AWS** → consola → **EC2 → Instancias**: `Broker-Kafka` y `WM-Central` en **Running**.
-3. Comprobar Kafka: `Broker-Kafka` → **Conectar → EC2 Instance Connect**:
-   ```bash
-   sudo docker ps              # el contenedor "kafka" debe estar "Up"
-   ```
-4. Comprobar la Central: `WM-Central` → **Conectar → EC2 Instance Connect**:
-   ```bash
-   sudo docker ps              # el contenedor "central" debe estar "Up"
-   sudo docker logs -f central # ver la Central en directo (Ctrl+C para salir, la Central sigue)
-   ```
-   Tienen `--restart unless-stopped`: arrancan solos al encenderse la máquina.
-5. Abrir el **panel web** de la Central en el navegador: **http://184.194.154.93:8080**
-   (estado de todas las WS con sus colores, registro de eventos y botones regar / bloquear / activar, a una o a todas).
-
-> **Antes de lanzar nada en el laboratorio, la parte cloud tiene que estar así.**
-
----
-
-## 2. PC LAB 2 — Estaciones de riego (WM_WS = Monitor + Engine) con Docker
-
-Solo hace falta el archivo `compose-ws.yml` del repo (clonar el repo o copiar ese archivo). Ya apunta a AWS por defecto.
-
-**Estación WS-01** (terminal en la carpeta donde esté `compose-ws.yml`):
+Hace falta Java (keytool) y openssl. Desde la raíz del repo:
 ```bash
-ID_WS=WS-01 UBICACION="Parque Central" docker compose -f compose-ws.yml -p ws1 up -d
+./scripts/preparar_cloud.sh 184.194.154.93
 ```
-**Estación WS-02:**
-```bash
-ID_WS=WS-02 UBICACION="Jardín Norte" docker compose -f compose-ws.yml -p ws2 up -d
-```
-- `-p ws1`, `-p ws2`… es el nombre de cada estación: se pueden lanzar tantas como pida el profesor
-  (cambiando `-p` e `ID_WS`). Hay **WS-01 a WS-20** dadas de alta en la BD.
-- En el panel web, cada estación pasa de **gris (Desconectada)** a **verde (Disponible)**.
+Crea `desplegar/` con:
 
-**Ver lo que hace el Monitor** (se autentica, salud del Engine, fugas):
-```bash
-docker compose -p ws1 logs -f monitor
-```
-**Usar el menú del Engine** (1 = simular avería/KO, 2 = riego manual, 3 = parar riego manual):
-```bash
-docker attach ws1-engine-1
-```
-> Para **salir del attach sin parar el Engine: `Ctrl+P` y después `Ctrl+Q`** (Ctrl+C lo pararía).
-
-**Parar una estación:**
-```bash
-docker compose -p ws1 down
-```
-
-Si la Central o Kafka estuvieran en otra IP, se indican así: `CENTRAL_IP=x.x.x.x KAFKA_IP=y.y.y.y ID_WS=... docker compose ...`
-
----
-
-## 3. PC LAB 1 — Operarios (WM_FO) con Docker
-
-El FO tiene ventana (Swing), así que el contenedor necesita la pantalla del PC (X11). Solo hace falta el archivo
-`compose-fo.yml` del repo; ya apunta al Kafka de AWS. El operario se elige con `FO_ID` (hay **FO-01 a FO-10**).
-
-**Linux** (una vez por sesión, para que los contenedores puedan abrir ventanas):
-```bash
-xhost +local:docker
-```
-**Operario FO-01:**
-```bash
-FO_ID=FO-01 docker compose -f compose-fo.yml -p fo1 up
-```
-**Operario FO-02** (otra terminal):
-```bash
-FO_ID=FO-02 docker compose -f compose-fo.yml -p fo2 up
-```
-Cerrar la ventana del FO lo para. Equivalente sin compose:
-`docker run --rm --net=host -e DISPLAY=$DISPLAY -e FO_ID=FO-01 -v /tmp/.X11-unix:/tmp/.X11-unix luuiss/wm-fo:latest`
-
-- macOS: instalar XQuartz (Preferencias → Seguridad → "Allow connections from network clients"), reiniciar sesión,
-  `xhost + 127.0.0.1` y `docker run --rm -e DISPLAY=host.docker.internal:0 -e FO_ID=FO-01 luuiss/wm-fo:latest`.
-- Windows: VcXsrv con "Disable access control" y
-  `docker run --rm -e DISPLAY=host.docker.internal:0.0 -e FO_ID=FO-01 luuiss/wm-fo:latest`.
-- Si Kafka estuviera en otra IP: añadir `KAFKA_IP=x.x.x.x:9092` (variable de entorno o `-e`).
-
-En la ventana del FO: a los ~5 s aparecen las estaciones en la tabla; elegir una, la duración y **Solicitar Riego**.
-**Ejecutar Fichero…** lanza las peticiones de un archivo (una línea por riego: `WS-01#30`), esperando 4 s tras acabar cada una.
-
----
-
-## 4. Plan B — sin Docker, con los ejecutables (.jar)
-
-Solo si Docker fallase en un PC. Hace falta **Java 17 o superior**. Los jar se generan en cualquier portátil con
-`mvn clean package` (desde la raíz del repo) y se copian:
-
-| Ejecutable | Ruta tras compilar |
+| Fichero | Para qué |
 |---|---|
-| Monitor | `WM_WS/target/WM_WS_M.jar` |
-| Engine | `WM_WS/target/WM_WS_E.jar` |
-| Operario | `WM_FO/target/WM_FO.jar` |
+| `certs/central-keystore.p12` | Clave privada + certificado de la Central (TLS del puerto 5050). **Secreto, solo servidor** |
+| `certs/registry-key.pem`, `certs/registry-cert.pem` | Clave privada y certificado del Registry (HTTPS 8443). **La clave es secreta, solo servidor** |
+| `certs/ws-truststore.p12` | Los dos certificados públicos: con él los Monitors saben que hablan con NUESTRA Central y NUESTRO Registry |
+| `cloud.env` | Contraseñas de la parte cloud. En el servidor se llama `.env` |
+| `lab.env` | Direcciones y claves que necesitan los PCs del laboratorio |
+| `pegar_en_aws.txt` / `pegar_en_lab.txt` | Lo anterior empaquetado como texto, para pegarlo en una terminal (secciones 2 y 4) |
 
-**Estación WS-01** (dos terminales):
+**Guarda una copia de `desplegar/`** (USB, por ejemplo). Si se pierde, hay que regenerar todo y volver a copiarlo.
+
+---
+
+## 2. Montar la parte cloud en AWS (una vez: paso de la R1 a la R2)
+
+### 2.1 Imágenes en Docker Hub
+Todo el código en **`master`** y push. En GitHub, pestaña **Actions**: los 7 trabajos en verde
+(`luuiss/wm-central`, `wm-api-central`, `wm-registry`, `wm-front`, `wm-ws`, `wm-fo`, `wm-w`).
+
+### 2.2 Abrir los puertos nuevos (consola de AWS)
+**AWS Academy → Learner Lab → Start Lab** (esperar al punto verde) → **AWS** → **EC2 → Instancias** →
+`WM-Central` → pestaña **Seguridad** → pulsar el grupo de seguridad (`default`) → **Editar reglas de entrada** →
+**Agregar regla** tres veces:
+
+| Tipo | Puerto | Origen |
+|---|---|---|
+| TCP personalizado | 8443 | 0.0.0.0/0 (Anywhere-IPv4) |
+| TCP personalizado | 3000 | 0.0.0.0/0 |
+| TCP personalizado | 8081 | 0.0.0.0/0 |
+
+**Guardar reglas.** (Ya estaban 22, 9092, 5050 y 8080.)
+
+### 2.3 Preparar la máquina
+`WM-Central` → **Conectar → EC2 Instance Connect → Conectar** (se abre una terminal en el navegador):
 ```bash
-java -jar WM_WS_M.jar 6000 184.194.154.93:5050 WS-01 "Parque Central"   # Monitor: <puerto para el Engine> <Central> <ID> <ubicación>
-java -jar WM_WS_E.jar 18.211.92.44:9092 localhost:6000                  # Engine:  <Kafka> <Monitor>
+sudo apt update && sudo apt install -y git docker-compose-v2
+sudo docker compose version      # debe responder "Docker Compose version v2..."
+df -h /                          # hacen falta unos 3 GB libres para las imágenes
 ```
-Para otra estación en el mismo PC, otro puerto: `6001 … WS-02 "Jardín Norte"` y el Engine con `localhost:6001`.
-
-**Operario FO-01:**
+Si `docker-compose-v2` no existe en esa versión de Ubuntu:
 ```bash
-java -jar WM_FO.jar 18.211.92.44:9092 FO-01
+sudo mkdir -p /usr/local/lib/docker/cli-plugins
+sudo curl -SL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 \
+     -o /usr/local/lib/docker/cli-plugins/docker-compose
+sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+```
+
+### 2.4 Copia de seguridad de la BD de la R1
+```bash
+sudo docker stop central                       # parada limpia: SQLite vuelca todo al fichero
+mkdir -p ~/backup && sudo cp /var/lib/docker/volumes/central-datos/_data/central.db* ~/backup/
+ls -l ~/backup
+```
+No hace falta nada más: al arrancar, la Central de la R2 **migra sola** esa BD (añade las columnas nuevas).
+
+### 2.5 Código, secretos y arranque
+```bash
+git clone https://github.com/Luuismaa/UA_SD.git ~/UA_SD
+```
+En el portátil: `pbcopy < desplegar/pegar_en_aws.txt`. En la terminal de AWS: **pegar** (Cmd+V / Ctrl+Shift+V)
+y Enter. Debe listar `.env` y `certs/` con tres ficheros, todos `-rw-------`.
+```bash
+sudo docker rm central                         # el contenedor viejo de la R1 (el volumen con la BD se queda)
+cd ~/UA_SD
+sudo docker compose -f compose-cloud.yml pull  # descarga las 4 imágenes
+sudo docker compose -f compose-cloud.yml up -d
+sudo docker compose -f compose-cloud.yml ps    # central (healthy), registry, api-central y front "Up"
+```
+Docker avisa de que el volumen `central-datos` "ya existe y no lo creó compose": es lo esperado (es el de la R1).
+
+### 2.6 Comprobar desde el portátil
+- Panel de la Central: **http://184.194.154.93:8080**
+- Front: **http://184.194.154.93:8081**
+- API: **http://184.194.154.93:3000/api/sistema** → `"central":{"vivo":true}` y `"kafka":{"ok":true}`
+- Registry: `curl --cacert desplegar/certs/registry-cert.pem https://184.194.154.93:8443/estaciones` → `401`
+  (correcto: sin la clave no deja pasar). Con `-H "Authorization: Bearer <REGISTRY_API_KEY de lab.env>"` → `[...]`.
+
+---
+
+## 3. El día de la corrección: la parte cloud ya desplegada
+
+1. **Start Lab** y esperar a que las dos EC2 estén **Running**. Los contenedores tienen `restart: unless-stopped`:
+   arrancan solos al encenderse la máquina.
+2. `WM-Central` → EC2 Instance Connect:
+   ```bash
+   cd ~/UA_SD && sudo docker compose -f compose-cloud.yml ps
+   sudo docker compose -f compose-cloud.yml logs -f central     # la Central en directo (Ctrl+C sale, no la para)
+   ```
+3. Abrir el panel (:8080) y el Front (:8081) en el navegador.
+
+---
+
+## 4. PCs del laboratorio: preparar la carpeta (una vez por PC)
+
+En cada PC: Docker instalado y una carpeta `~/wm-lab` con los secretos y los compose:
+```bash
+# 1) Secretos: pegar en la terminal el contenido de desplegar/pegar_en_lab.txt (o copiarlos de un USB)
+#    -> deja ~/wm-lab/lab.env y ~/wm-lab/certs/ws-truststore.p12
+# 2) Los compose del repo
+cd ~/wm-lab
+curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-ws.yml
+curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-fo.yml
+docker pull luuiss/wm-ws:latest; docker pull luuiss/wm-fo:latest; docker pull luuiss/wm-w:latest
 ```
 
 ---
 
-## 5. Actualizar la Central de AWS (nueva versión del código)
+## 5. PC LAB 2 — Estaciones de riego (Monitor + Engine)
+
+Desde `~/wm-lab`. **Estación WS-01:**
+```bash
+ID_WS=WS-01 UBICACION="Parque Central" docker compose --env-file lab.env -f compose-ws.yml -p ws1 up -d
+docker attach ws1-monitor-1        # menú del Monitor
+```
+- La primera vez: opción **1 (Registrarse)**. El Monitor se da de alta en el Registry por HTTPS, guarda el token en
+  `~/wm-lab/tokens/` y se autentica en la Central por TLS. Las siguientes veces se autentica solo con el token guardado.
+- Otras estaciones: cambiar `-p`, `ID_WS` y `UBICACION` (`-p ws2`, `ID_WS=WS-02`…).
+- **Salir de un attach sin parar el contenedor: `Ctrl+P` y después `Ctrl+Q`.**
+- Menú del Engine: `docker attach ws1-engine-1` (1 avería, 2 riego manual, 3 parar, 4 estropear/restaurar la clave).
+- Logs: `docker compose -p ws1 logs -f monitor`. Parar: `docker compose -p ws1 down`.
+
+---
+
+## 6. PC LAB 1 — Operarios (WM_FO) y clima (WM_W)
+
+**WM_FO** (tiene ventana Swing: necesita la pantalla del PC). Linux, una vez por sesión: `xhost +local:docker`.
+```bash
+FO_ID=FO-01 docker compose --env-file lab.env -f compose-fo.yml -p fo1 up
+```
+(macOS: XQuartz y `-e DISPLAY=host.docker.internal:0`; Windows: VcXsrv y `-e DISPLAY=host.docker.internal:0.0`.)
+
+**WM_W.** Añadir la clave de OpenWeather a `lab.env` (una línea `OPENWEATHER_API_KEY=...`) y crear el fichero de ciudades
+en una **carpeta** (WM_W reescribe el fichero desde su menú, y Docker no deja reemplazar un fichero montado suelto):
+```bash
+mkdir -p ~/wm-lab/clima && printf 'WS-01=Alicante,ES\nWS-02=Madrid,ES\n' > ~/wm-lab/clima/ciudades.txt
+docker run -it --name wmw --env-file lab.env -e FICHERO_CIUDADES=/clima/ciudades.txt \
+       -v ~/wm-lab/clima:/clima luuiss/wm-w:latest
+```
+Las ciudades se cambian desde su menú (opción 2) o editando `ciudades.txt`: se relee cada 4 s, sin reiniciar nada.
+
+---
+
+## 7. Actualizar la parte cloud (nueva versión del código)
 
 1. Merge a `master` y push → esperar el verde en **Actions**.
-2. En `WM-Central` (EC2 Instance Connect):
+2. En `WM-Central`:
    ```bash
-   sudo docker pull luuiss/wm-central:latest
-   sudo docker rm -f central
-   sudo docker run -d --name central --restart unless-stopped -p 5050:5050 -p 8080:8080 \
-     -e KAFKA_BROKER=18.211.92.44:9092 -v central-datos:/data luuiss/wm-central:latest
+   cd ~/UA_SD && git pull
+   sudo docker compose -f compose-cloud.yml pull
+   sudo docker compose -f compose-cloud.yml up -d      # solo recrea los contenedores cuya imagen ha cambiado
    ```
-   La BD no se pierde: está en el volumen `central-datos`. **Kafka no hay que tocarlo nunca.**
+   La BD no se pierde (volumen `central-datos`). `.env` y `certs/` no se tocan (no están en Git). Kafka no se toca nunca.
 
 ---
 
-## 6. Guion de demostración (guía de corrección)
+## 8. Caídas: provocarlas y recuperarse (resiliencia)
 
-### Funcionamiento base
+En `WM-Central`, desde `~/UA_SD` (`DC="sudo docker compose -f compose-cloud.yml"`):
 
-| Qué enseñar | Cómo | Qué se ve |
+| Para simular | Orden | Para recuperar |
 |---|---|---|
-| La Central muestra las WS de la BD como Desconectadas | Abrir el panel antes de lanzar ninguna WS | 20 WS en gris |
-| Alta y autenticación de una WS | Lanzar WS-01 (sección 2) | Panel: WS-01 verde. Log: `WS-01 autenticada` |
-| Denegación de una WS no registrada | `ID_WS=WS-99 ... -p ws99 up` | El Monitor termina con `NO_REGISTRADA` |
-| Riego pedido por un FO | En el FO: WS-01, 20 s, Solicitar | FO: pasos hasta AUTORIZADA, caudal/volumen, resumen. Panel: verde parpadeante con caudal, volumen y operario |
-| Riego denegado | Pedir riego en una WS gris o naranja | FO: `DENEGADA` con el motivo |
-| Riego manual desde la WS | Menú del Engine → `2` | Panel: regando con operario `MANUAL` |
-| Iniciar / bloquear / activar desde la Central, a una o a todas | Botones del panel web | Bloquear: naranja "Fuera de Servicio" (y el riego en curso se corta). Activar: verde |
-| Fuga | Menú del Engine → `1` (otra vez `1` para resolverla) | Panel: rojo. Si regaba: el riego se corta y el FO recibe el aviso de fuga y el resumen. Al resolverla: verde |
-| Modo fichero del FO | Ejecutar Fichero… | Un riego tras otro, 4 s después de acabar el anterior |
+| Caída brusca de un componente cloud | `sudo docker kill wm-cloud-central-1` (o `-registry-1`, `-api-central-1`, `-front-1`) | `$DC up -d` |
+| Reinicio | `$DC restart central` | — (vuelve solo) |
 
-### Resiliencia (parar módulos de golpe con Ctrl+C o cerrando la terminal)
-
-| Caso | Cómo provocarlo | Comportamiento esperado |
-|---|---|---|
-| Cae un **Monitor** | `docker compose -p ws1 kill monitor` | Central: WS **Desconectada** (gris) a los ≤3 s. Si regaba, el riego se cierra (motivo CENTRAL) y el FO recibe el resumen. El Engine deja de aceptar riegos |
-| Cae un **Engine** | `docker compose -p ws1 kill engine` | El Monitor avisa de avería → WS en **rojo**. Si regaba, el FO recibe el aviso. Al volver (`docker compose -p ws1 up -d`) la fuga se resuelve, el riego pendiente se cierra con lo regado y el FO recibe su resumen |
-| Cae un **FO** durante un riego | Cerrar la ventana del FO | El riego sigue. Al volver a abrir el FO con el mismo ID, recibe los mensajes que se perdió (resumen) |
-| Cae la **Central** | En `WM-Central`: `sudo docker restart central` (o `kill`) | Las WS siguen regando hasta terminar. Monitors y FO muestran "Imposible conectar con WM_Central" y reconectan solos. Al volver, la Central recupera los riegos en curso de la BD y envía los resúmenes |
-| Nuevas instancias | Lanzar más WS (`-p ws3`, `ID_WS=WS-03`) o más FO | Aparecen sin reiniciar nada |
+Ojo: `restart: unless-stopped` **no** relanza un contenedor parado con `docker kill` o `docker stop`: Docker lo
+considera una parada hecha a propósito. Lo relanza si se cae solo o si se reinicia la máquina. Por eso, tras un kill,
+`up -d`. En el laboratorio, igual: `docker compose -p ws1 kill engine` y `docker compose -p ws1 up -d`.
 
 ---
 
-## 7. Problemas frecuentes
+## 9. Problemas frecuentes
 
 | Síntoma | Causa / solución |
 |---|---|
 | Nada responde en AWS | El Learner Lab no está iniciado: `Start Lab` y esperar a que las EC2 estén Running |
-| `kafka` en estado `Restarting` | Falta de memoria: recrearlo con la orden de la sección 8 (lleva `KAFKA_HEAP_OPTS=256m`) |
-| El panel web no carga | Comprobar que `central` está Up y que el puerto 8080 está abierto en el grupo de seguridad `default` |
-| El Monitor dice `NO_REGISTRADA` | Ese ID no está en la BD: usar WS-01 a WS-20 |
-| El Monitor dice `ID_DUPLICADO` | Ya hay una estación con ese ID conectada (o la anterior acaba de caerse: reintenta sola en 3 s) |
-| El FO no muestra estaciones | Esperar 5 s; comprobar la IP de Kafka en el comando |
-| FO en Docker: `cannot open display` | Falta `xhost +local:docker` (Linux) o el servidor X (XQuartz / VcXsrv) |
-| Riego "La estación no ha respondido" justo tras reiniciar un Engine | Kafka tarda unos segundos en reasignar el consumidor del Engine: esperar y repetir |
+| `compose up`: "Falta KEYSTORE_PASSWORD en .env" | No se ha pegado `pegar_en_aws.txt`, o no se está en `~/UA_SD` |
+| Front o API no cargan desde el navegador | Puertos 8081 / 3000 sin abrir en el grupo de seguridad (2.2) |
+| El Monitor: "Fallo TLS ... ¿el certificado no incluye esta IP en el SAN?" | Certificados generados con otra IP, o truststore de otra generación: repetir la sección 1 y copiar otra vez |
+| El Monitor: "No se pudo conectar con WM_Registry" | Puerto 8443 cerrado, o `registry` caído (`$DC ps`) |
+| El Monitor: `NO_REGISTRADA` | Esa WS no se ha dado de alta: opción 1 del menú |
+| `registry` reiniciándose | Mirar `$DC logs registry`: normalmente faltan los certificados en `~/UA_SD/certs` |
+| Front: "API_Central responde 503" | La BD aún no existe: la Central no ha arrancado todavía |
+| `kafka` en estado `Restarting` (EC2 Broker-Kafka) | Falta de memoria: recrearlo con la orden de la sección 10 |
+| Riego "La estación no ha respondido" justo tras reiniciar un Engine | Kafka tarda unos segundos en asignar el consumidor del Engine: esperar y repetir |
 
 ---
 
-## 8. Montaje desde cero de la parte cloud (referencia)
+## 10. Montaje desde cero (referencia)
 
-Solo si hubiera que volver a crear las máquinas. Ambas: **Ubuntu, t2.micro, sin par de claves, grupo de seguridad
-`default`** con entradas abiertas (0.0.0.0/0) en **22, 9092, 5050 y 8080**, y una **Elastic IP** asociada a cada una.
+Solo si hubiera que volver a crear las máquinas. Ambas: **Ubuntu, t2.micro, grupo de seguridad `default`** con
+entradas abiertas (0.0.0.0/0) en **22, 9092, 5050, 8080, 8443, 3000 y 8081**, y una **Elastic IP** en cada una.
 
 En cada EC2 (Docker + 1 GB de swap, porque la t2.micro solo tiene 1 GB de RAM):
 ```bash
-sudo apt update -y && sudo apt install -y docker.io && sudo systemctl enable --now docker
+sudo apt update -y && sudo apt install -y docker.io docker-compose-v2 git && sudo systemctl enable --now docker
 sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
@@ -229,7 +251,11 @@ sudo docker run -d --name kafka --restart unless-stopped -p 9092:9092 \
   bitnamilegacy/kafka:3.7.0
 ```
 
-**Central** (en `WM-Central`): la orden de la sección 5. La primera vez crea la BD con WS-01..WS-20 y FO-01..FO-10.
+**Parte cloud** (en `WM-Central`): secciones 2.5 y 2.6 (sin la copia de seguridad: la Central crea la BD vacía).
 
-**CI/CD**: `.github/workflows/deploy.yml` construye las tres imágenes en cada push a `master` (secrets del repo
-`DOCKER_USERNAME` y `DOCKER_PASSWORD`).
+**CI/CD**: `.github/workflows/deploy.yml` construye las 7 imágenes (linux/amd64) en cada push a `master`
+(secrets del repo `DOCKER_USERNAME` y `DOCKER_PASSWORD`).
+
+**Plan B sin Docker** en un PC del laboratorio (Java 17): `mvn clean package` en un portátil y copiar los jar.
+Exportar las variables de `lab.env` (`set -a; . ./lab.env; set +a`, con `TRUSTSTORE_PATH` apuntando al truststore) y:
+`java -jar WM_WS_M.jar 6000 184.194.154.93:5050 WS-01 "Parque Central"` y `java -jar WM_WS_E.jar 18.211.92.44:9092 localhost:6000`.

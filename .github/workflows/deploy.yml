@@ -1,7 +1,7 @@
 # CI/CD (tutorial AWS del profesor, paso 2): VS Code -> GitHub -> Docker Hub -> AWS
 #
-# Cada push a master construye las imágenes Docker de los tres módulos y las sube a Docker Hub.
-# Después, en AWS solo hay que descargar la nueva imagen (docker pull) y reiniciar el contenedor.
+# Cada push a master construye las imágenes Docker de todos los módulos y las sube a Docker Hub.
+# Después, en AWS y en los laboratorios solo hay que descargarlas (docker compose pull) y reiniciar.
 #
 # Secrets necesarios en GitHub (Settings > Secrets and variables > Actions):
 #   DOCKER_USERNAME  usuario de Docker Hub
@@ -23,12 +23,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - modulo: WM_Central    # se ejecuta en AWS
+          # Módulos Java: el contexto es la raíz del repo (cada Dockerfile necesita el pom padre y common)
+          - modulo: WM_Central    # AWS
             imagen: wm-central
-          - modulo: WM_WS         # Monitor + Engine, en los PCs del laboratorio
+            contexto: .
+          - modulo: API_Central   # AWS
+            imagen: wm-api-central
+            contexto: .
+          - modulo: WM_WS         # Monitor + Engine, PC 2 del laboratorio
             imagen: wm-ws
-          - modulo: WM_FO         # operario, en los PCs del laboratorio
+            contexto: .
+          - modulo: WM_FO         # operario, PC 1 del laboratorio
             imagen: wm-fo
+            contexto: .
+          - modulo: WM_W          # clima, PC 1 del laboratorio
+            imagen: wm-w
+            contexto: .
+          # Módulos Node: el contexto es su propia carpeta (no necesitan nada de fuera)
+          - modulo: WM_Registry   # AWS
+            imagen: wm-registry
+            contexto: WM_Registry
+          - modulo: Front         # AWS
+            imagen: wm-front
+            contexto: Front
     steps:
       - name: Checkout del código
         uses: actions/checkout@v4
@@ -39,11 +56,13 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # El contexto es la raíz del repo: cada Dockerfile necesita el pom padre y el módulo common
       - name: Construir y subir ${{ matrix.imagen }}
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.contexto }}
           file: ${{ matrix.modulo }}/Dockerfile
+          # Las EC2 (t2.micro) y los PCs del laboratorio son x86-64. Se fija para que nunca salga
+          # una imagen ARM (la que saldría si se construye a mano en un Mac con chip Apple)
+          platforms: linux/amd64
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/${{ matrix.imagen }}:latest
