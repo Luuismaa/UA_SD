@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaterManagement · Dashboard Público</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --navy: #1d3557;
+    --ok: #15803d;
+    --ok-bg: #dcfce7;
+    --warn: #b45309;
+    --warn-bg: #fef3c7;
+    --err: #b91c1c;
+    --err-bg: #fee2e2;
+    --unk: #475569;
+    --unk-bg: #e2e8f0;
+    --purple: #6d28d9;
+    --purple-bg: #ede9fe;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.4;
+  }
+
+  header {
+    background: var(--navy);
+    color: #fff;
+    padding: 14px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  header .sub { font-size: 12px; color: #cbd5e1; margin-top: 2px; }
+  .header-controles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .btn {
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,.28);
+    background: rgba(255,255,255,.12);
+    color: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .btn:hover { background: rgba(255,255,255,.22); }
+  .btn-oscuro {
+    background: #f8fafc;
+    color: var(--ink);
+    border: 1px solid #cbd5e1;
+  }
+  .btn-oscuro:hover { background: #e2e8f0; }
+
+  main { max-width: 1360px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
+  }
+  .card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card h2 { margin: 0; font-size: 16px; color: var(--navy); }
+  .muted { color: var(--muted); font-size: 12px; }
+
+  /* Banners de aviso */
+  #banners { display: flex; flex-direction: column; gap: 8px; }
+  .banner {
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .banner.err { background: #dc2626; color: #fff; }
+  .banner.warn { background: #f59e0b; color: #111827; }
+  .banner.info { background: #2563eb; color: #fff; }
+
+  /* Salud de componentes */
+  .grid-componentes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+  }
+  .comp {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .comp-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .comp-nombre { font-weight: 700; font-size: 14px; }
+  .comp-detalle { font-size: 12px; color: var(--muted); word-break: break-word; }
+
+  /* Badges */
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .b-ok { background: var(--ok-bg); color: var(--ok); }
+  .b-warn { background: var(--warn-bg); color: var(--warn); }
+  .b-err { background: var(--err-bg); color: var(--err); }
+  .b-unk { background: var(--unk-bg); color: var(--unk); }
+  .b-purple { background: var(--purple-bg); color: var(--purple); }
+  .b-blue { background: #dbeafe; color: #1d4ed8; }
+
+  /* Chips resumen de estaciones */
+  .resumen-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    border: 1px solid rgba(0,0,0,.08);
+  }
+
+  /* Alertas / incidencias activas */
+  .lista-incidencias { display: flex; flex-wrap: wrap; gap: 8px; }
+  .incidencia {
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    border: 1px solid transparent;
+  }
+  .incidencia.err { background: var(--err-bg); color: var(--err); border-color: #fecaca; }
+  .incidencia.warn { background: var(--warn-bg); color: var(--warn); border-color: #fde68a; }
+  .incidencia.purple { background: var(--purple-bg); color: var(--purple); border-color: #ddd6fe; }
+
+  /* Tablas */
+  .tabla-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    background: #f8fafc;
+    color: #334155;
+    padding: 8px 10px;
+    border-bottom: 2px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 8px 10px;
+    border-top: 1px solid rgba(15, 23, 42, .08);
+    vertical-align: top;
+  }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .vacio { text-align: center; color: var(--muted); padding: 18px; font-style: italic; }
+
+  /* Colores oficiales de estado de WS */
+  .DISPONIBLE     { background: #bbf7d0; }
+  .REGANDO        { background: #4ade80; animation: parpadeo 1s infinite; }
+  .FUGA           { background: #fca5a5; }
+  .FUERA_SERVICIO { background: #fed7aa; }
+  .DESCONECTADA   { background: #e2e8f0; color: #475569; }
+  @keyframes parpadeo { 50% { background: #dcfce7; } }
+
+  /* Layouts de dos columnas */
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .filtros { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select, input[type="text"] {
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 13px;
+    background: #fff;
+  }
+
+  .desfasado { opacity: 0.78; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>WaterManagement · Dashboard Público (Front)</h1>
+    <div class="sub">Solo lectura vía API_Central · <span id="api-url" class="mono">cargando configuración…</span></div>
+  </div>
+  <div class="header-controles">
+    <span id="ultima-actualizacion">Conectando…</span>
+    <button id="btn-pausa" class="btn" type="button">Pausar</button>
+    <button id="btn-refrescar" class="btn" type="button">Refrescar ahora</button>
+  </div>
+</header>
+
+<main>
+  <!-- Avisos críticos del sistema -->
+  <div id="banners"></div>
+
+  <!-- 1. Estado de componentes -->
+  <section class="card">
+    <div class="card-header">
+      <h2>Estado del sistema</h2>
+      <span id="hora-servidor" class="muted"></span>
+    </div>
+    <div id="componentes" class="grid-componentes"></div>
+  </section>
+
+  <!-- 2. Incidencias y alertas activas -->
+  <section class="card" id="sec-incidencias" style="display:none;">
+    <div class="card-header">
+      <h2>Alertas e incidencias activas</h2>
+      <span id="contador-incidencias" class="muted"></span>
+    </div>
+    <div id="incidencias" class="lista-incidencias"></div>
+  </section>
+
+  <!-- 3. Estaciones de riego -->
+  <section class="card" id="sec-estaciones">
+    <div class="card-header">
+      <h2>Estaciones de riego registradas (WS)</h2>
+      <div id="resumen-estados" class="resumen-chips"></div>
+    </div>
+    <div class="tabla-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Ubicación</th>
+            <th>Estado y causas</th>
+            <th>Token (Registry)</th>
+            <th>Clima (WM_W)</th>
+            <th>Riego actual</th>
+            <th class="num">Caudal</th>
+            <th class="num">Volumen</th>
+            <th>IP / Error</th>
+          </tr>
+        </thead>
+        <tbody id="tb-estaciones">
+          <tr><td colspan="9" class="vacio">Cargando estaciones…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 4. Clima (WM_W) + Operarios -->
+  <div class="grid-2">
+    <section class="card">
+      <div class="card-header">
+        <h2>Clima y alertas (WM_W)</h2>
+        <span id="resumen-clima" class="muted"></span>
+      </div>
+      <div class="tabla-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>WS</th>
+              <th>Ciudad</th>
+              <th class="num">Temp.</th>
+              <th>Condición</th>
+              <th>Alerta / Error</th>
+              <th>Actualizado</th>
+            </tr>
+          </thead>
+          <tbody id="tb-clima">
+            <tr><td colspan="6" class="vacio">Sin datos de WM_W</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Operarios de campo (FO)</h2>
+        <span id="resumen-operarios" class="muted"></span>
+      </div>
+      <div class="tabla-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Nombre</th>
+              <th>Actividad actual</th>
+            </tr>
+          </thead>
+          <tbody id="tb-operarios">
+            <tr><td colspan="3" class="vacio">Cargando operarios…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- 5. Riegos -->
+  <section class="card">
+    <div class="card-header">
+      <h2>Riegos</h2>
+      <div class="filtros">
+        <label><input type="checkbox" id="chk-en-curso"> Solo en curso</label>
+        <select id="sel-limite-riegos">
+          <option value="20" selected>Últimos 20</option>
+          <option value="50">Últimos 50</option>
+          <option value="100">Últimos 100</option>
+        </select>
+      </div>
+    </div>
+    <div class="tabla-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>WS</th>
+            <th>Solicitante</th>
+            <th>Estado</th>
+            <th>Inicio</th>
+            <th>Fin</th>
+            <th class="num">Duración</th>
+            <th class="num">Volumen</th>
+            <th>Motivo fin</th>
+          </tr>
+        </thead>
+        <tbody id="tb-riegos">
+          <tr><td colspan="9" class="vacio">Cargando riegos…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. Auditoría y mensajes -->
+  <section class="card">
+    <div class="card-header">
+      <h2>Auditoría y registro de eventos</h2>
+      <div class="filtros">
+        <label for="sel-actor" class="muted">Actor:</label>
+        <select id="sel-actor">
+          <option value="">Todos</option>
+          <option value="CENTRAL">CENTRAL</option>
+          <option value="WM_W">WM_W</option>
+          <option value="REGISTRY">REGISTRY</option>
+          <option value="DESCONOCIDO">DESCONOCIDO</option>
+        </select>
+        <input type="text" id="inp-actor" placeholder="O escribir actor (ej. WS-01)" maxlength="20" style="width:170px;">
+        <select id="sel-limite-auditoria">
+          <option value="50" selected>Últimos 50</option>
+          <option value="100">Últimos 100</option>
+          <option value="200">Últimos 200</option>
+        </select>
+        <button id="btn-filtrar" class="btn btn-oscuro" type="button">Aplicar</button>
+      </div>
+    </div>
+    <div class="tabla-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hora</th>
+            <th>Actor</th>
+            <th>IP</th>
+            <th>Acción</th>
+            <th>Resultado</th>
+            <th>Descripción</th>
+          </tr>
+        </thead>
+        <tbody id="tb-auditoria">
+          <tr><td colspan="6" class="vacio">Cargando auditoría…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const INTERVALO_MS = 2000;
+const TIMEOUT_MS = 4000;
+
+let apiBase = "";
+let pausado = false;
+let temporizador = null;
+let enVuelo = false;
+
+const ETIQ_ESTADO = {
+  DISPONIBLE: "Disponible",
+  REGANDO: "Regando",
+  FUGA: "Fuga",
+  FUERA_SERVICIO: "Fuera de servicio",
+  DESCONECTADA: "Desconectada"
+};
+
+const ETIQ_CAUSA = {
+  MANUAL: "Bloqueo manual",
+  CLIMA: "Alerta clima",
+  REVOCADA: "Claves revocadas"
+};
+
+function esc(v) {
+  if (v === null || v === undefined) return "";
+  return String(v)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function fmtHora(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return esc(iso);
+  return d.toLocaleTimeString("es-ES", { hour12: false });
+}
+
+function fmtFechaHora(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return esc(iso);
+  return d.toLocaleString("es-ES", {
+    day: "2-digit", month: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: false
+  });
+}
+
+function fmtNum(n, sufijo = "") {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+  return Number(n).toFixed(1) + sufijo;
+}
+
+async function fetchApi(ruta) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${apiBase}${ruta}`, { signal: ctrl.signal, cache: "no-store" });
+    const texto = await res.text();
+    let json = null;
+    try { json = texto ? JSON.parse(texto) : null; } catch (_) {}
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: (json && json.error) ? json.error : `Error HTTP ${res.status}`
+      };
+    }
+    return { ok: true, status: res.status, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err.name === "AbortError" ? "Tiempo de espera agotado" : "Sin conexión con API_Central"
+    };
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+function badgeEstadoComponente(valor, textoOk, textoKo, textoUnk) {
+  if (valor === true) return `<span class="badge b-ok">${esc(textoOk)}</span>`;
+  if (valor === false) return `<span class="badge b-err">${esc(textoKo)}</span>`;
+  return `<span class="badge b-unk">${esc(textoUnk)}</span>`;
+}
+
+function renderComponentes(resSistema, apiEstado) {
+  const cont = document.getElementById("componentes");
+  const s = resSistema.ok ? resSistema.data : null;
+
+  document.getElementById("hora-servidor").textContent =
+    s && s.ahora ? `Hora API: ${fmtFechaHora(s.ahora)}` : "";
+
+  const apiBadge = apiEstado.ok
+    ? `<span class="badge b-ok">Operativa</span>`
+    : apiEstado.status === 503
+      ? `<span class="badge b-warn">BD no disponible (503)</span>`
+      : `<span class="badge b-err">Caída / Sin conexión</span>`;
+
+  const tarjetas = [
+    {
+      nombre: "API_Central",
+      badge: apiBadge,
+      detalle: apiEstado.ok ? apiBase : apiEstado.error,
+      latido: ""
+    },
+    {
+      nombre: "WM_Central",
+      badge: s ? badgeEstadoComponente(s.central?.vivo, "Activa", "Caída", "Desconocido")
+               : `<span class="badge b-unk">Desconocido</span>`,
+      detalle: s?.central?.detalle || "Sin datos",
+      latido: s?.central?.ultimoLatido ? `Latido: ${fmtHora(s.central.ultimoLatido)}` : "Sin latido"
+    },
+    {
+      nombre: "Kafka",
+      badge: s ? badgeEstadoComponente(s.kafka?.ok, "Conectado", "No responde", "Desconocido (Central caída)")
+               : `<span class="badge b-unk">Desconocido</span>`,
+      detalle: s?.kafka?.detalle || (s && !s.central?.vivo ? "No se puede comprobar con la Central caída" : "Sin datos"),
+      latido: s?.kafka?.ultimoLatido ? `Comprobado: ${fmtHora(s.kafka.ultimoLatido)}` : ""
+    },
+    {
+      nombre: "WM_W (Clima)",
+      badge: s ? badgeEstadoComponente(s.wmw?.vivo, "Enviando", "Sin datos (>15 s)", "Desconocido")
+               : `<span class="badge b-unk">Desconocido</span>`,
+      detalle: s?.wmw?.detalle || "Sin envíos todavía",
+      latido: s?.wmw?.ultimoLatido ? `Último envío: ${fmtHora(s.wmw.ultimoLatido)}` : ""
+    },
+    {
+      nombre: "OpenWeather",
+      badge: s ? badgeEstadoComponente(s.openweather?.ok, "Disponible", "No disponible", "Desconocido (WM_W inactivo)")
+               : `<span class="badge b-unk">Desconocido</span>`,
+      detalle: s?.openweather?.detalle || "Sin datos",
+      latido: s?.openweather?.ultimoLatido ? `Último dato: ${fmtHora(s.openweather.ultimoLatido)}` : ""
+    }
+  ];
+
+  cont.innerHTML = tarjetas.map(t => `
+    <div class="comp">
+      <div class="comp-top">
+        <span class="comp-nombre">${esc(t.nombre)}</span>
+        ${t.badge}
+      </div>
+      <div class="comp-detalle">${esc(t.detalle)}</div>
+      ${t.latido ? `<div class="muted">${esc(t.latido)}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+function renderBanners(resSistema, apiEstado) {
+  const banners = [];
+  if (!apiEstado.ok) {
+    if (apiEstado.status === 503) {
+      banners.push({
+        tipo: "warn",
+        texto: `API_Central responde 503: ${apiEstado.error}. ¿Ha arrancado WM_Central para crear la base de datos?`
+      });
+    } else {
+      banners.push({
+        tipo: "err",
+        texto: `No se puede conectar con API_Central (${apiBase}): ${apiEstado.error}. El riego puede seguir funcionando si Central y Kafka siguen activos.`
+      });
+    }
+  } else if (resSistema.ok && resSistema.data) {
+    const s = resSistema.data;
+    if (s.central && s.central.vivo === false) {
+      banners.push({
+        tipo: "err",
+        texto: `WM_Central no responde (último latido: ${fmtFechaHora(s.central.ultimoLatido)}). El estado de las estaciones y de Kafka puede estar desfasado.`
+      });
+    } else if (s.kafka && s.kafka.ok === false) {
+      banners.push({
+        tipo: "err",
+        texto: `Kafka no responde (${s.kafka.detalle || "sin detalle"}). No se pueden iniciar riegos ni enviar órdenes.`
+      });
+    }
+    if (s.wmw && s.wmw.vivo === false) {
+      banners.push({
+        tipo: "warn",
+        texto: `WM_W no envía datos del clima (${s.wmw.ultimoLatido ? "último: " + fmtFechaHora(s.wmw.ultimoLatido) : "sin datos"}). Se mantiene la última alerta meteorológica conocida.`
+      });
+    } else if (s.openweather && s.openweather.ok === false) {
+      banners.push({
+        tipo: "warn",
+        texto: `OpenWeather no está disponible según WM_W. Se mantiene la última alerta meteorológica conocida.`
+      });
+    }
+  }
+
+  document.getElementById("banners").innerHTML = banners
+    .map(b => `<div class="banner ${b.tipo}">${esc(b.texto)}</div>`)
+    .join("");
+
+  const centralCaida = resSistema.ok && resSistema.data?.central?.vivo === false;
+  document.getElementById("sec-estaciones").classList.toggle("desfasado", centralCaida);
+}
+
+function renderIncidencias(estaciones, climas) {
+  const lista = [];
+  for (const e of estaciones) {
+    if (e.estado === "FUGA") {
+      lista.push({ tipo: "err", texto: `${e.id}: FUGA detectada` });
+    }
+    if (e.error) {
+      lista.push({ tipo: "err", texto: `${e.id}: ${e.error}` });
+    }
+    if (e.revocada || (Array.isArray(e.causasFS) && e.causasFS.includes("REVOCADA"))) {
+      lista.push({ tipo: "purple", texto: `${e.id}: Claves revocadas (pendiente de REAUTH)` });
+    }
+    if (e.token && e.token.estado === "CADUCADO") {
+      lista.push({ tipo: "warn", texto: `${e.id}: Token caducado` });
+    }
+  }
+  for (const c of climas) {
+    if (c.alerta) {
+      const temp = c.temperatura !== null && c.temperatura !== undefined ? ` (${fmtNum(c.temperatura, " °C")})` : "";
+      lista.push({ tipo: "warn", texto: `${c.idWS}: Alerta ${c.motivo || "CLIMA"} en ${c.ciudad}${temp}` });
+    }
+    if (c.error) {
+      lista.push({ tipo: "err", texto: `${c.idWS} (${c.ciudad}): ${c.error}` });
+    }
+  }
+
+  const sec = document.getElementById("sec-incidencias");
+  if (lista.length === 0) {
+    sec.style.display = "none";
+    return;
+  }
+  sec.style.display = "";
+  document.getElementById("contador-incidencias").textContent = `${lista.length} activa(s)`;
+  document.getElementById("incidencias").innerHTML = lista
+    .map(i => `<div class="incidencia ${i.tipo}">${esc(i.texto)}</div>`)
+    .join("");
+}
+
+function renderEstaciones(estaciones) {
+  const cuentas = { DISPONIBLE: 0, REGANDO: 0, FUGA: 0, FUERA_SERVICIO: 0, DESCONECTADA: 0 };
+  for (const e of estaciones) {
+    if (cuentas[e.estado] !== undefined) cuentas[e.estado]++;
+  }
+
+  document.getElementById("resumen-estados").innerHTML =
+    `<span class="chip" style="background:#f1f5f9;">Total: ${estaciones.length}</span>` +
+    Object.entries(cuentas)
+      .map(([k, v]) => `<span class="chip ${k}">${esc(ETIQ_ESTADO[k])}: ${v}</span>`)
+      .join("");
+
+  const tb = document.getElementById("tb-estaciones");
+  if (estaciones.length === 0) {
+    tb.innerHTML = `<tr><td colspan="9" class="vacio">No hay estaciones registradas en el Registry</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = estaciones.map(e => {
+    const causas = Array.isArray(e.causasFS) ? e.causasFS : [];
+    const causasHtml = causas.length
+      ? `<div style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap;">` +
+        causas.map(c => {
+          const cls = c === "REVOCADA" ? "b-purple" : c === "CLIMA" ? "b-warn" : "b-unk";
+          return `<span class="badge ${cls}">${esc(ETIQ_CAUSA[c] || c)}</span>`;
+        }).join("") + `</div>`
+      : "";
+
+    const tok = e.token || { estado: "SIN_TOKEN", expira: null };
+    const tokCls = tok.estado === "VIGENTE" ? "b-ok" : tok.estado === "CADUCADO" ? "b-err" : "b-unk";
+    const tokHtml = `
+      <span class="badge ${tokCls}">${esc(tok.estado)}</span>
+      ${tok.expira ? `<div class="muted">Expira: ${esc(fmtFechaHora(tok.expira))}</div>` : ""}
+    `;
+
+    let climaHtml = `<span class="muted">Sin vigilar</span>`;
+    if (e.clima) {
+      const c = e.clima;
+      const temp = c.temperatura !== null && c.temperatura !== undefined ? fmtNum(c.temperatura, " °C") : "—";
+      const cond = c.condicion ? ` · ${esc(c.condicion)}` : "";
+      const alertaBadge = c.alerta
+        ? `<div><span class="badge b-err">ALERTA ${esc(c.motivo || "CLIMA")}</span></div>`
+        : `<div><span class="badge b-ok">Apto</span></div>`;
+      const errClima = c.error
+        ? `<div><span class="badge b-warn">${esc(c.error)}</span></div>`
+        : "";
+      climaHtml = `
+        <div><strong>${esc(c.ciudad)}</strong> · ${esc(temp)}${cond}</div>
+        ${alertaBadge}${errClima}
+      `;
+    }
+
+    const ipErrHtml = `
+      <div class="mono">${esc(e.ip || "—")}</div>
+      ${e.error ? `<div style="margin-top:3px;"><span class="badge b-err">${esc(e.error)}</span></div>` : ""}
+    `;
+
+    return `
+      <tr class="${esc(e.estado)}">
+        <td><strong>${esc(e.id)}</strong></td>
+        <td>${esc(e.ubicacion)}</td>
+        <td>
+          <strong>${esc(ETIQ_ESTADO[e.estado] || e.estado)}</strong>
+          ${causasHtml}
+        </td>
+        <td>${tokHtml}</td>
+        <td>${climaHtml}</td>
+        <td>${e.operario ? `<span class="badge b-blue">${esc(e.operario)}</span>` : "—"}</td>
+        <td class="num">${fmtNum(e.caudal, " L/min")}</td>
+        <td class="num">${fmtNum(e.volumen, " L")}</td>
+        <td>${ipErrHtml}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderClima(climas) {
+  const alertas = climas.filter(c => c.alerta).length;
+  document.getElementById("resumen-clima").textContent =
+    `${climas.length} WS vigilada(s) · ${alertas} alerta(s)`;
+
+  const tb = document.getElementById("tb-clima");
+  if (climas.length === 0) {
+    tb.innerHTML = `<tr><td colspan="6" class="vacio">WM_W no ha enviado datos de clima todavía</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = climas.map(c => {
+    const estado = c.alerta
+      ? `<span class="badge b-err">ALERTA ${esc(c.motivo || "CLIMA")}</span>`
+      : `<span class="badge b-ok">Apto</span>`;
+    const err = c.error
+      ? `<div style="margin-top:3px;"><span class="badge b-warn">${esc(c.error)}</span></div>`
+      : "";
+    return `
+      <tr>
+        <td><strong>${esc(c.idWS)}</strong></td>
+        <td>${esc(c.ciudad)}</td>
+        <td class="num">${fmtNum(c.temperatura, " °C")}</td>
+        <td>${esc(c.condicion || "—")}</td>
+        <td>${estado}${err}</td>
+        <td class="mono">${esc(fmtHora(c.actualizado))}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderOperarios(operarios, estaciones) {
+  const activos = new Map();
+  for (const e of estaciones) {
+    if (e.estado === "REGANDO" && e.operario) {
+      if (!activos.has(e.operario)) activos.set(e.operario, []);
+      activos.get(e.operario).push(e.id);
+    }
+  }
+  document.getElementById("resumen-operarios").textContent = `${operarios.length} registrado(s)`;
+
+  const tb = document.getElementById("tb-operarios");
+  if (operarios.length === 0) {
+    tb.innerHTML = `<tr><td colspan="3" class="vacio">No hay operarios registrados</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = operarios.map(o => {
+    const wss = activos.get(o.id);
+    const act = wss
+      ? `<span class="badge b-ok">Regando en ${esc(wss.join(", "))}</span>`
+      : `<span class="badge b-unk">Inactivo</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(o.id)}</strong></td>
+        <td>${esc(o.nombre || "—")}</td>
+        <td>${act}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderRiegos(riegos) {
+  const tb = document.getElementById("tb-riegos");
+  if (riegos.length === 0) {
+    tb.innerHTML = `<tr><td colspan="9" class="vacio">No hay riegos que coincidan con el filtro</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = riegos.map(r => `
+    <tr>
+      <td class="mono">${esc(r.id)}</td>
+      <td><strong>${esc(r.idWS)}</strong></td>
+      <td class="mono">${esc(r.solicitante)}</td>
+      <td>${r.enCurso
+        ? `<span class="badge b-ok">En curso</span>`
+        : `<span class="badge b-unk">Finalizado</span>`}</td>
+      <td class="mono">${esc(fmtFechaHora(r.inicio))}</td>
+      <td class="mono">${esc(fmtFechaHora(r.fin))}</td>
+      <td class="num">${r.duracionS !== null && r.duracionS !== undefined ? esc(r.duracionS + " s") : "—"}</td>
+      <td class="num">${fmtNum(r.volumen, " L")}</td>
+      <td>${esc(r.motivo || "—")}</td>
+    </tr>
+  `).join("");
+}
+
+function renderAuditoria(eventos) {
+  const tb = document.getElementById("tb-auditoria");
+  if (eventos.length === 0) {
+    tb.innerHTML = `<tr><td colspan="6" class="vacio">Sin eventos de auditoría</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = eventos.map(a => {
+    const resCls = a.resultado === "OK" ? "b-ok"
+      : (a.resultado === "KO" || a.resultado === "ERROR") ? "b-err"
+      : "b-blue";
+    return `
+      <tr>
+        <td class="mono" style="white-space:nowrap;">${esc(fmtFechaHora(a.fecha))}</td>
+        <td class="mono"><strong>${esc(a.actor)}</strong></td>
+        <td class="mono">${esc(a.ip || "—")}</td>
+        <td class="mono">${esc(a.accion)}</td>
+        <td><span class="badge ${resCls}">${esc(a.resultado)}</span></td>
+        <td>${esc(a.descripcion || "")}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function actualizar() {
+  if (enVuelo) return;
+  enVuelo = true;
+  try {
+    const soloEnCurso = document.getElementById("chk-en-curso").checked;
+    const limRiegos = document.getElementById("sel-limite-riegos").value;
+    const limAud = document.getElementById("sel-limite-auditoria").value;
+    const actorTexto = document.getElementById("inp-actor").value.trim().toUpperCase();
+    const actorSel = document.getElementById("sel-actor").value;
+    const actor = actorTexto || actorSel;
+
+    const qRiegos = `/api/riegos?enCurso=${soloEnCurso}&limite=${encodeURIComponent(limRiegos)}`;
+    const qAud = `/api/auditoria?limite=${encodeURIComponent(limAud)}`
+      + (actor ? `&actor=${encodeURIComponent(actor)}` : "");
+
+    const [rSis, rEst, rCli, rOpe, rRie, rAud] = await Promise.all([
+      fetchApi("/api/sistema"),
+      fetchApi("/api/estaciones"),
+      fetchApi("/api/clima"),
+      fetchApi("/api/operarios"),
+      fetchApi(qRiegos),
+      fetchApi(qAud)
+    ]);
+
+    // Si alguno responde 200, API_Central está operativa; si todos fallan, tomamos el error de /api/sistema
+    const apiOk = rSis.ok || rEst.ok || rCli.ok;
+    const apiEstado = apiOk ? { ok: true, status: 200 } : rSis;
+
+    renderBanners(rSis, apiEstado);
+    renderComponentes(rSis, apiEstado);
+
+    const estaciones = rEst.ok && Array.isArray(rEst.data) ? rEst.data : [];
+    const climas = rCli.ok && Array.isArray(rCli.data) ? rCli.data : [];
+
+    if (rEst.ok) renderEstaciones(estaciones);
+    if (rCli.ok) renderClima(climas);
+    if (rEst.ok || rCli.ok) renderIncidencias(estaciones, climas);
+    if (rOpe.ok && Array.isArray(rOpe.data)) renderOperarios(rOpe.data, estaciones);
+    if (rRie.ok && Array.isArray(rRie.data)) renderRiegos(rRie.data);
+    if (rAud.ok && Array.isArray(rAud.data)) {
+      renderAuditoria(rAud.data);
+    } else if (!rAud.ok && rAud.status === 400) {
+      document.getElementById("tb-auditoria").innerHTML =
+        `<tr><td colspan="6" class="vacio">${esc(rAud.error)}</td></tr>`;
+    }
+
+    document.getElementById("ultima-actualizacion").textContent =
+      apiOk ? `Actualizado: ${new Date().toLocaleTimeString("es-ES", { hour12: false })}`
+            : `Sin datos (${new Date().toLocaleTimeString("es-ES", { hour12: false })})`;
+  } finally {
+    enVuelo = false;
+    if (!pausado) {
+      clearTimeout(temporizador);
+      temporizador = setTimeout(actualizar, INTERVALO_MS);
+    }
+  }
+}
+
+async function iniciar() {
+  try {
+    const cfg = await fetch("/config", { cache: "no-store" }).then(r => r.json());
+    apiBase = cfg.apiCentralUrl || `${window.location.protocol}//${window.location.hostname}:3000`;
+  } catch (_) {
+    apiBase = `${window.location.protocol}//${window.location.hostname}:3000`;
+  }
+  document.getElementById("api-url").textContent = apiBase;
+
+  document.getElementById("btn-pausa").addEventListener("click", (ev) => {
+    pausado = !pausado;
+    ev.target.textContent = pausado ? "Reanudar" : "Pausar";
+    if (pausado) {
+      clearTimeout(temporizador);
+    } else {
+      actualizar();
+    }
+  });
+  document.getElementById("btn-refrescar").addEventListener("click", () => actualizar());
+  document.getElementById("chk-en-curso").addEventListener("change", () => actualizar());
+  document.getElementById("sel-limite-riegos").addEventListener("change", () => actualizar());
+  document.getElementById("sel-limite-auditoria").addEventListener("change", () => actualizar());
+  document.getElementById("sel-actor").addEventListener("change", () => {
+    document.getElementById("inp-actor").value = "";
+    actualizar();
+  });
+  document.getElementById("btn-filtrar").addEventListener("click", () => actualizar());
+  document.getElementById("inp-actor").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") actualizar();
+  });
+
+  actualizar();
+}
+
+iniciar();
+</script>
+</body>
+</html>
