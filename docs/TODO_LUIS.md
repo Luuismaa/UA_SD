@@ -90,8 +90,9 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [x] `scripts/preparar_cloud.sh`: certificados con la IP de AWS, secretos aleatorios y paquetes para pegar en AWS y en el laboratorio.
 - [x] CI: añadir `wm-api-central`, `wm-registry`, `wm-w` y `wm-front` al workflow (linux/amd64).
 - [x] `GUIA_DESPLIEGUE.md` reescrita para la R2.
-- [ ] Merge de `develop` a `master` y las 7 imágenes en verde en Actions.
-- [ ] En AWS (guía, sección 2): puertos 8443, 3000 y 8081 en el Security Group, copia de seguridad de `central.db`, clonar, pegar secretos y `compose up`.
+- [x] Merge de `develop` a `master` y las 7 imágenes en verde en Actions.
+- [x] En AWS (guía, sección 2): puertos 8443, 3000 y 8081 en el Security Group, copia de seguridad de `central.db`, clonar, pegar secretos y `compose up`.
+- [x] Prueba completa contra AWS desde fuera con `compose-ws.yml` (WS-99, luego dada de baja): alta, AUTH TLS, riego, clima, clave estropeada y revocación + REAUTH.
 
 ### Bloque 12. Pruebas y memoria (con Jaime) 🔴
 - [ ] Matriz de caídas de T4 con `docker kill`.

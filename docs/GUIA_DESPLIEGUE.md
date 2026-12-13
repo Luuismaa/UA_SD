@@ -139,7 +139,7 @@ En cada PC: Docker instalado y una carpeta `~/wm-lab` con los secretos y los com
 # 2) Los compose del repo
 cd ~/wm-lab
 curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-ws.yml
-curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-fo.yml
+curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-fo.yml   # PC 1
 docker pull luuiss/wm-ws:latest; docker pull luuiss/wm-fo:latest; docker pull luuiss/wm-w:latest
 ```
 
@@ -158,6 +158,8 @@ docker attach ws1-monitor-1        # menú del Monitor
 - **Salir de un attach sin parar el contenedor: `Ctrl+P` y después `Ctrl+Q`.**
 - Menú del Engine: `docker attach ws1-engine-1` (1 avería, 2 riego manual, 3 parar, 4 estropear/restaurar la clave).
 - Logs: `docker compose -p ws1 logs -f monitor`. Parar: `docker compose -p ws1 down`.
+- Probar desde un Mac con chip Apple: las imágenes son x86-64 (las del laboratorio); antes de `compose`,
+  `export DOCKER_DEFAULT_PLATFORM=linux/amd64` y Docker Desktop las emula.
 
 ---
 
@@ -169,14 +171,16 @@ FO_ID=FO-01 docker compose --env-file lab.env -f compose-fo.yml -p fo1 up
 ```
 (macOS: XQuartz y `-e DISPLAY=host.docker.internal:0`; Windows: VcXsrv y `-e DISPLAY=host.docker.internal:0.0`.)
 
-**WM_W.** Añadir la clave de OpenWeather a `lab.env` (una línea `OPENWEATHER_API_KEY=...`) y crear el fichero de ciudades
-en una **carpeta** (WM_W reescribe el fichero desde su menú, y Docker no deja reemplazar un fichero montado suelto):
+**WM_W.** Añadir la clave de OpenWeather a `lab.env` (una línea `OPENWEATHER_API_KEY=...`). El fichero de ciudades va en
+una **carpeta** `clima/` (WM_W reescribe el fichero desde su menú, y Docker no deja reemplazar un fichero montado suelto):
 ```bash
-mkdir -p ~/wm-lab/clima && printf 'WS-01=Alicante,ES\nWS-02=Madrid,ES\n' > ~/wm-lab/clima/ciudades.txt
-docker run -it --name wmw --env-file lab.env -e FICHERO_CIUDADES=/clima/ciudades.txt \
-       -v ~/wm-lab/clima:/clima luuiss/wm-w:latest
+cd ~/wm-lab
+curl -O https://raw.githubusercontent.com/Luuismaa/UA_SD/master/compose-w.yml
+mkdir -p clima && curl -o clima/ciudades.txt https://raw.githubusercontent.com/Luuismaa/UA_SD/master/clima/ciudades.txt
+docker compose -f compose-w.yml up -d
+docker attach wm-w                 # menú de WM_W (salir sin pararlo: Ctrl+P y Ctrl+Q)
 ```
-Las ciudades se cambian desde su menú (opción 2) o editando `ciudades.txt`: se relee cada 4 s, sin reiniciar nada.
+Las ciudades se cambian desde su menú (opción 2) o editando `clima/ciudades.txt`: se relee cada 4 s, sin reiniciar nada.
 
 ---
 
@@ -204,7 +208,15 @@ En `WM-Central`, desde `~/UA_SD` (`DC="sudo docker compose -f compose-cloud.yml"
 
 Ojo: `restart: unless-stopped` **no** relanza un contenedor parado con `docker kill` o `docker stop`: Docker lo
 considera una parada hecha a propósito. Lo relanza si se cae solo o si se reinicia la máquina. Por eso, tras un kill,
-`up -d`. En el laboratorio, igual: `docker compose -p ws1 kill engine` y `docker compose -p ws1 up -d`.
+`up -d`.
+
+**En el laboratorio, para recuperar usar `start`, no `up -d`:**
+```bash
+docker compose -p ws1 kill monitor      # caída brusca (o engine)
+docker compose -p ws1 start monitor     # vuelve el MISMO contenedor, con su ID_WS, y se autentica con su token
+```
+`up -d` sin repetir `ID_WS=... UBICACION=...` recrea el contenedor con los valores por defecto (sería WS-01).
+Si se usa `up -d`, hay que escribir la orden completa de la sección 5.
 
 ---
 

@@ -1,15 +1,22 @@
+# WM_W (clima) en el PC 1 del laboratorio.
+# Uso (desde la carpeta con lab.env y clima/ciudades.txt):
+#   docker compose -f compose-w.yml up -d
+#   docker attach wm-w            # menú (salir sin pararlo: Ctrl+P y Ctrl+Q)
 services:
   wm-w:
-    build:
-      context: .
-      dockerfile: WM_W/Dockerfile
+    # Imagen ya construida por GitHub Actions: en el laboratorio no se compila nada
+    image: luuiss/wm-w:latest
     container_name: wm-w
     stdin_open: true
     tty: true
+    # lab.env (lo genera scripts/preparar_cloud.sh) trae API_CENTRAL_URL y API_CENTRAL_KEY.
+    # Hay que añadirle a mano la línea OPENWEATHER_API_KEY=... (no se sube a Git)
     env_file:
-      - .env
+      - lab.env
     environment:
       - FICHERO_CIUDADES=/clima/ciudades.txt
+    # Se monta la CARPETA, no el fichero: WM_W guarda los cambios del menú escribiendo un temporal
+    # y renombrándolo, y Docker no deja reemplazar un fichero montado suelto
     volumes:
       - ./clima:/clima
     restart: unless-stopped
