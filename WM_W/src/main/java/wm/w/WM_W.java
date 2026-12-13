@@ -24,31 +24,34 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * Módulo de clima ({@code WM_W}): lee {@code ciudades.txt} cada 4 segundos, consulta
  * OpenWeatherMap deduplicando ciudades y envía el estado a {@code API_Central}.
- *
  */
 public class WM_W {
     /** Constante de clase que fija en 4 segundos la espera entre consultas. */
     private static final int INTERVALO_SEGUNDOS = 4;
     /** Tope práctico de ciudades distintas para tener margen bajo 60 llamadas/minuto en la demo. */
     private static final int MAX_CIUDADES = 3;
-    /** Tiempo máximo para abrir la conexión HTTP con API_Central . */
+    /** Tiempo máximo para abrir la conexión HTTP con API_Central. */
     private static final Duration TIMEOUT_CONEXION = Duration.ofSeconds(3);
     /** Tiempo máximo para completar una petición HTTP hacia API_Central. */
     private static final Duration TIMEOUT_PETICION = Duration.ofSeconds(5);
     /** Condiciones de OpenWeatherMap (weather[0].main) que activan alerta de LLUVIA. */
     private static final Set<String> CONDICIONES_LLUVIA = Set.of("Rain", "Drizzle", "Thunderstorm");
+    /** Formato válido de identificador de estación. */
+    private static final Pattern PATRON_ID_WS = Pattern.compile("WS-\\d{2}");
 
     /** Cliente HTTP encargado de comunicarse con la API de OpenWeatherMap. */
     private final OpenWeatherClient openWeatherClient;
     /** Cliente HTTP reutilizable para enviar PUT y DELETE a API_Central. */
     private final HttpClient apiCentralClient;
-    /** URL base de API_Central sin barra final. */
+    /** URL base de API_Central sin barra final ni sufijo /api. */
     private final String apiCentralUrl;
     /** Clave Bearer utilizada para autenticar escrituras en API_Central. */
     private final String apiCentralKey;
@@ -56,22 +59,61 @@ public class WM_W {
     private final Path ficheroCiudades;
     /** Hilo planificador que ejecuta el ciclo cada 4 segundos sin usar Thread.sleep(). */
     private final ScheduledExecutorService planificador = Executors.newSingleThreadScheduledExecutor();
+    /** Cerrojo para coordinar lecturas del ciclo y escrituras desde el menú sobre ciudades.txt. */
+    private final Object lockFichero = new Object();
 
     // Estado previo para imprimir mensajes solo al cambiar de estado
     /** Estaciones enviadas en ciclos previos, para detectar cuáles se han quitado del fichero. */
     private final Set<String> wsAnteriores = new HashSet<>();
     /** Ciudades normalizadas que ya devolvieron 404, para no repetir el aviso en cada ciclo. */
     private final Set<String> ciudadesNoEncontradas = new HashSet<>();
+    /** Líneas inválidas ya avisadas en ciudades.txt, para no repetir el aviso en cada ciclo. */
+    private final Set<String> lineasInvalidasAvisadas = new HashSet<>();
     /** Último estado registrado por cada estación (NORMAL, ALERTA o ERROR). */
     private final Map<String, String> ultimoEstadoAlertaWs = new HashMap<>();
+    /** Último rechazo HTTP 4xx registrado por cada estación, para evitar spam en consola. */
+    private final Map<String, String> ultimoRechazoApiWs = new HashMap<>();
     /** Estado previo de OpenWeather (null en el primer ciclo, true si OK, false si caído). */
     private Boolean openWeatherOk = null;
-    /** Estado previo de API_Central (null en el primer ciclo, true si OK, false si caído). */
+    /** Estado previo de conectividad con API_Central (null en el primer ciclo, true si OK, false si caída). */
     private Boolean apiCentralOk = null;
     /** Estado previo de la lectura de ciudades.txt. */
     private Boolean ficheroOk = null;
     /** Indica si ya se avisó por superar el tope recomendado de ciudades distintas. */
     private boolean excesoCiudadesAvisado = false;
+
+    /**
+     * Clasificación del resultado de una llamada HTTP contra API_Central.
+     */
+    private enum TipoResultadoApi {
+        /** Petición aceptada (2xx, o 404 en DELETE). */
+        OK,
+        /** Petición rechazada por API_Central con error del cliente (4xx). */
+        RECHAZADA_4XX,
+        /** Error de red/timeout o error 5xx de API_Central. */
+        NO_DISPONIBLE
+    }
+
+    /**
+     * Resultado estructurado de una petición PUT/DELETE hacia API_Central.
+     *
+     * @param tipo       categoría del resultado
+     * @param statusCode código HTTP recibido ({@code 0} si hubo fallo de red/timeout)
+     * @param detalle    detalle legible del error si no fue {@code OK}
+     */
+    private record ResultadoApi(TipoResultadoApi tipo, int statusCode, String detalle) {
+        boolean esOk() {
+            return tipo == TipoResultadoApi.OK;
+        }
+
+        boolean esRechazo4xx() {
+            return tipo == TipoResultadoApi.RECHAZADA_4XX;
+        }
+
+        boolean esNoDisponible() {
+            return tipo == TipoResultadoApi.NO_DISPONIBLE;
+        }
+    }
 
     /**
      * Resultado de consultar una ciudad en OpenWeatherMap: o trae datos válidos o trae un código de error.
@@ -89,8 +131,14 @@ public class WM_W {
             return datos != null && codigoError == null;
         }
     }
-    private final Object lockFichero = new Object();
 
+    /**
+     * Guarda el mapa de estaciones en {@code ciudades.txt}. Intenta escritura temporal + renombrado
+     * atómico y, si falla sobre un bind-mount de fichero único en Docker, escribe directamente.
+     *
+     * @param mapa mapa {@code idWS -> ciudad} a guardar
+     * @throws IOException si falla la escritura en disco
+     */
     private void guardarFicheroCiudades(Map<String, String> mapa) throws IOException {
         synchronized (lockFichero) {
             Path padre = ficheroCiudades.toAbsolutePath().getParent();
@@ -112,11 +160,15 @@ public class WM_W {
                 }
             } catch (IOException e) {
                 Files.deleteIfExists(temp);
-                throw e;
+                // Respaldo para bind-mount de archivo único en Docker (rename sobre el mount devuelve EBUSY)
+                Files.writeString(ficheroCiudades, sb.toString(), StandardCharsets.UTF_8);
             }
         }
     }
 
+    /**
+     * Muestra las opciones del panel interactivo de WM_W por consola.
+     */
     private static void mostrarMenu() {
         System.out.println("\n--- PANEL DE CONTROL WM_W ---");
         System.out.println(" 1: Ver ciudades actuales");
@@ -125,6 +177,9 @@ public class WM_W {
         System.out.println("-----------------------------");
     }
 
+    /**
+     * Bucle interactivo por consola para consultar y editar {@code ciudades.txt} en caliente.
+     */
     public void ejecutarMenu() {
         mostrarMenu();
         Scanner scanner = new Scanner(System.in);
@@ -145,7 +200,7 @@ public class WM_W {
                     System.out.print(" ID de la WS (ej. WS-03): ");
                     if (!scanner.hasNextLine()) return;
                     String idWs = scanner.nextLine().trim();
-                    if (!idWs.matches("WS-\\d{2}")) {
+                    if (!PATRON_ID_WS.matcher(idWs).matches()) {
                         System.out.println(" ERR: Formato inválido (use WS-XX)");
                         break;
                     }
@@ -207,11 +262,7 @@ public class WM_W {
         this.apiCentralClient = HttpClient.newBuilder()
                 .connectTimeout(TIMEOUT_CONEXION)
                 .build();
-        if (apiCentralUrl.endsWith("/")) {
-            this.apiCentralUrl = apiCentralUrl.substring(0, apiCentralUrl.length() - 1);
-        } else {
-            this.apiCentralUrl = apiCentralUrl;
-        }
+        this.apiCentralUrl = apiCentralUrl.trim().replaceAll("/+$", "").replaceAll("/api$", "");
         this.apiCentralKey = apiCentralKey;
         this.ficheroCiudades = ficheroCiudades;
     }
@@ -235,7 +286,8 @@ public class WM_W {
     }
 
     /**
-     * Lee el fichero ciudades.txt con formato {@code WS-03=Alicante,ES}.
+     * Lee el fichero {@code ciudades.txt} con formato {@code WS-03=Alicante,ES}, validando el
+     * formato {@code WS-XX}. Las líneas inválidas se saltan avisando una sola vez.
      *
      * @return mapa {@code idWS -> ciudad} manteniendo el orden del fichero, o {@code null} si falla la lectura
      */
@@ -244,6 +296,7 @@ public class WM_W {
             try {
                 List<String> lineas = Files.readAllLines(ficheroCiudades, StandardCharsets.UTF_8);
                 Map<String, String> mapa = new LinkedHashMap<>();
+                Set<String> invalidasEnCiclo = new HashSet<>();
 
                 for (String linea : lineas) {
                     String limpia = linea.trim();
@@ -252,15 +305,34 @@ public class WM_W {
                     }
                     int sep = limpia.indexOf('=');
                     if (sep <= 0 || sep == limpia.length() - 1) {
+                        invalidasEnCiclo.add(limpia);
+                        if (lineasInvalidasAvisadas.add(limpia)) {
+                            logErr("Línea inválida en " + ficheroCiudades + " (se ignora): '" + limpia
+                                    + "' (formato esperado: WS-XX=Ciudad,Pais)");
+                        }
                         continue;
                     }
                     String idWs = limpia.substring(0, sep).trim();
                     String ciudad = limpia.substring(sep + 1).trim();
-                    if (!idWs.isEmpty() && !ciudad.isEmpty()) {
-                        mapa.put(idWs, ciudad);
+                    if (!PATRON_ID_WS.matcher(idWs).matches()) {
+                        invalidasEnCiclo.add(limpia);
+                        if (lineasInvalidasAvisadas.add(limpia)) {
+                            logErr("ID inválido en " + ficheroCiudades + " (se ignora): '" + idWs
+                                    + "' (use formato WS-XX)");
+                        }
+                        continue;
                     }
+                    if (ciudad.isEmpty()) {
+                        invalidasEnCiclo.add(limpia);
+                        if (lineasInvalidasAvisadas.add(limpia)) {
+                            logErr("Ciudad vacía en " + ficheroCiudades + " para " + idWs + " (se ignora)");
+                        }
+                        continue;
+                    }
+                    mapa.put(idWs, ciudad);
                 }
 
+                lineasInvalidasAvisadas.retainAll(invalidasEnCiclo);
                 if (Boolean.FALSE.equals(ficheroOk)) {
                     log("Lectura de " + ficheroCiudades + " restablecida");
                 }
@@ -277,7 +349,7 @@ public class WM_W {
     }
 
     /**
-     * Devuelve HELADA si temperatura < 0, LLUVIA si la condición es Rain/Drizzle/Thunderstorm, o null.
+     * Devuelve HELADA si temperatura &lt; 0, LLUVIA si la condición es Rain/Drizzle/Thunderstorm, o null.
      *
      * @param datos datos meteorológicos de la ciudad
      * @return {@code "HELADA"}, {@code "LLUVIA"} o {@code null} si no hay alerta
@@ -293,8 +365,8 @@ public class WM_W {
     }
 
     /**
-     * Construye el JSON de PUT /api/clima/{idWS}
-     * Si hay error, se omite el campo "alerta" para que API_Central conserve la última alerta conocida.
+     * Construye el JSON de {@code PUT /api/clima/{idWS}}.
+     * Si hay error, se omite el campo {@code alerta} para que API_Central conserve la última alerta conocida.
      *
      * @param ciudad    ciudad configurada para la estación
      * @param resultado resultado de la consulta a OpenWeatherMap
@@ -331,10 +403,10 @@ public class WM_W {
      *
      * @param idWs   identificador de la estación (por ejemplo, {@code WS-03})
      * @param cuerpo JSON con el estado meteorológico o el error
-     * @return {@code true} si API_Central responde con código HTTP 2xx; {@code false} si falla
+     * @return {@link ResultadoApi} diferenciando éxito (2xx), rechazo (4xx) y fallo de red/5xx
      * @throws InterruptedException si el hilo se interrumpe durante la petición
      */
-    private boolean enviarPutClima(String idWs, JSONObject cuerpo) throws InterruptedException {
+    private ResultadoApi enviarPutClima(String idWs, JSONObject cuerpo) throws InterruptedException {
         String idCodificado = URLEncoder.encode(idWs, StandardCharsets.UTF_8);
         String url = apiCentralUrl + "/api/clima/" + idCodificado;
 
@@ -346,22 +418,17 @@ public class WM_W {
                 .PUT(HttpRequest.BodyPublishers.ofString(cuerpo.toString(), StandardCharsets.UTF_8))
                 .build();
 
-        try {
-            HttpResponse<String> resp = apiCentralClient.send(peticion, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            return resp.statusCode() >= 200 && resp.statusCode() < 300;
-        } catch (IOException e) {
-            return false;
-        }
+        return ejecutarPeticionApi(peticion, false);
     }
 
     /**
      * Envía {@code DELETE /api/clima/{idWS}} a API_Central cuando una estación se quita de {@code ciudades.txt}.
      *
      * @param idWs identificador de la estación eliminada del fichero
-     * @return {@code true} si API_Central responde con 2xx o 404 (ya no existía); {@code false} si falla
+     * @return {@link ResultadoApi} diferenciando éxito (2xx o 404), rechazo (4xx) y fallo de red/5xx
      * @throws InterruptedException si el hilo se interrumpe durante la petición
      */
-    private boolean enviarDeleteClima(String idWs) throws InterruptedException {
+    private ResultadoApi enviarDeleteClima(String idWs) throws InterruptedException {
         String idCodificado = URLEncoder.encode(idWs, StandardCharsets.UTF_8);
         String url = apiCentralUrl + "/api/clima/" + idCodificado;
 
@@ -372,11 +439,79 @@ public class WM_W {
                 .DELETE()
                 .build();
 
+        return ejecutarPeticionApi(peticion, true);
+    }
+
+    /**
+     * Ejecuta una petición HTTP hacia API_Central y clasifica su resultado.
+     *
+     * @param peticion       petición HTTP preparada
+     * @param aceptar404Ok   {@code true} para tratar HTTP 404 como éxito (en DELETE)
+     * @return resultado clasificado
+     * @throws InterruptedException si el hilo se interrumpe durante la petición
+     */
+    private ResultadoApi ejecutarPeticionApi(HttpRequest peticion, boolean aceptar404Ok) throws InterruptedException {
         try {
-            HttpResponse<String> resp = apiCentralClient.send(peticion, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            return (resp.statusCode() >= 200 && resp.statusCode() < 300) || resp.statusCode() == 404;
+            HttpResponse<String> resp = apiCentralClient.send(
+                    peticion,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            int status = resp.statusCode();
+            if ((status >= 200 && status < 300) || (aceptar404Ok && status == 404)) {
+                return new ResultadoApi(TipoResultadoApi.OK, status, null);
+            }
+            String detalle = extraerErrorApi(resp.body(), status);
+            if (status >= 400 && status < 500) {
+                return new ResultadoApi(TipoResultadoApi.RECHAZADA_4XX, status, detalle);
+            }
+            return new ResultadoApi(TipoResultadoApi.NO_DISPONIBLE, status, "HTTP " + status + ": " + detalle);
         } catch (IOException e) {
-            return false;
+            return new ResultadoApi(TipoResultadoApi.NO_DISPONIBLE, 0, describirExcepcion(e));
+        }
+    }
+
+    /**
+     * Extrae el campo {@code error} de una respuesta JSON de API_Central o devuelve el cuerpo en bruto.
+     */
+    private static String extraerErrorApi(String cuerpo, int status) {
+        if (cuerpo != null && !cuerpo.isBlank()) {
+            try {
+                String msg = new JSONObject(cuerpo).optString("error", "");
+                if (!msg.isBlank()) {
+                    return msg;
+                }
+            } catch (JSONException ignored) {
+                return cuerpo.trim();
+            }
+            return cuerpo.trim();
+        }
+        return "HTTP " + status;
+    }
+
+    /**
+     * Devuelve un texto legible para una excepción sin imprimir {@code null}.
+     */
+    private static String describirExcepcion(Throwable e) {
+        if (e.getMessage() != null && !e.getMessage().isBlank()) {
+            return e.getMessage();
+        }
+        Throwable causa = e.getCause();
+        if (causa != null) {
+            if (causa.getMessage() != null && !causa.getMessage().isBlank()) {
+                return e.getClass().getSimpleName() + ": " + causa.getMessage();
+            }
+            return e.getClass().getSimpleName() + " (" + causa.getClass().getSimpleName() + ")";
+        }
+        return e.getClass().getSimpleName();
+    }
+
+    /**
+     * Registra un rechazo 4xx de API_Central para una estación sin repetir el mensaje en cada ciclo.
+     */
+    private void registrarRechazoApi(String idWs, ResultadoApi res) {
+        String clave = res.statusCode() + ":" + res.detalle();
+        if (!clave.equals(ultimoRechazoApiWs.put(idWs, clave))) {
+            String extra = res.statusCode() == 401 ? " (revise API_CENTRAL_KEY)" : "";
+            logErr("API_Central rechaza " + idWs + " (HTTP " + res.statusCode() + "): " + res.detalle() + extra);
         }
     }
 
@@ -403,15 +538,17 @@ public class WM_W {
     /**
      * Actualiza el estado de conectividad con API_Central e imprime aviso solo al cambiar de estado.
      *
-     * @param estaOk {@code true} si las llamadas a API_Central fueron correctas en este ciclo
+     * @param estaOk  {@code true} si API_Central respondió (sin fallo de red ni 5xx) en este ciclo
+     * @param detalle detalle del error de conexión o 5xx cuando {@code estaOk} es {@code false}
      */
-    private void actualizarEstadoApiCentral(boolean estaOk) {
+    private void actualizarEstadoApiCentral(boolean estaOk, String detalle) {
+        String sufijo = (detalle != null && !detalle.isBlank()) ? " (" + detalle + ")" : "";
         if (apiCentralOk == null) {
             if (!estaOk) {
-                logErr("API_Central no responde");
+                logErr("API_Central no responde" + sufijo);
             }
         } else if (apiCentralOk && !estaOk) {
-            logErr("API_Central no responde");
+            logErr("API_Central no responde" + sufijo);
         } else if (!apiCentralOk && estaOk) {
             log("API_Central restablecida");
         }
@@ -470,7 +607,8 @@ public class WM_W {
     /**
      * Ejecuta un ciclo completo: lee {@code ciudades.txt}, elimina WS ausentes, consulta
      * cada ciudad distinta (sin distinguir mayúsculas) en OpenWeatherMap y actualiza
-     * el estado en API_Central saltando el resto al primer fallo de conexión.
+     * el estado en API_Central. Los rechazos 4xx se informan sin interrumpir el resto del ciclo;
+     * solo los fallos de conexión o 5xx marcan a API_Central como no disponible.
      */
     private void ejecutarCiclo() {
         try {
@@ -478,17 +616,23 @@ public class WM_W {
             if (wsActuales == null) {
                 return;
             }
-            boolean falloApiCentral = false;
+            boolean falloConexionApi = false;
+            String detalleFalloApi = null;
 
             // 1. Borrar de API_Central las WS que ya no están en ciudades.txt
             Set<String> wsEliminadas = new HashSet<>(wsAnteriores);
             wsEliminadas.removeAll(wsActuales.keySet());
             for (String idWs : wsEliminadas) {
-                if (enviarDeleteClima(idWs)) {
+                ResultadoApi res = enviarDeleteClima(idWs);
+                if (res.esOk()) {
                     wsAnteriores.remove(idWs);
                     ultimoEstadoAlertaWs.remove(idWs);
+                    ultimoRechazoApiWs.remove(idWs);
+                } else if (res.esRechazo4xx()) {
+                    registrarRechazoApi(idWs, res);
                 } else {
-                    falloApiCentral = true;
+                    falloConexionApi = true;
+                    detalleFalloApi = res.detalle();
                     break;
                 }
             }
@@ -535,32 +679,37 @@ public class WM_W {
                 actualizarEstadoOpenWeather(!falloServicioOpenWeather && huboExitoOpenWeather, motivoErrorOpenWeather);
             }
 
-            // 4. Enviar PUT /api/clima/{idWS} por cada estación; al primer fallo de API_Central, saltar los restantes
-            if (!falloApiCentral) {
+            // 4. Enviar PUT /api/clima/{idWS} por cada estación; 4xx no corta el bucle, conexión/5xx sí
+            if (!falloConexionApi) {
                 for (Map.Entry<String, String> entry : wsActuales.entrySet()) {
                     String idWs = entry.getKey();
                     String ciudad = entry.getValue();
                     ResultadoConsulta resultado = resultadosPorCiudad.get(normalizarCiudad(ciudad));
 
                     JSONObject cuerpo = construirJsonClima(ciudad, resultado);
-                    if (enviarPutClima(idWs, cuerpo)) {
+                    ResultadoApi res = enviarPutClima(idWs, cuerpo);
+                    if (res.esOk()) {
                         wsAnteriores.add(idWs);
+                        ultimoRechazoApiWs.remove(idWs);
                         registrarCambioAlertaWs(idWs, ciudad, cuerpo);
+                    } else if (res.esRechazo4xx()) {
+                        registrarRechazoApi(idWs, res);
                     } else {
-                        falloApiCentral = true;
+                        falloConexionApi = true;
+                        detalleFalloApi = res.detalle();
                         break;
                     }
                 }
             }
 
             if (!wsActuales.isEmpty() || !wsEliminadas.isEmpty()) {
-                actualizarEstadoApiCentral(!falloApiCentral);
+                actualizarEstadoApiCentral(!falloConexionApi, detalleFalloApi);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             logErr("Error inesperado en el ciclo de clima: "
-                + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
         }
     }
 
