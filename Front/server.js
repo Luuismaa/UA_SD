@@ -6,7 +6,6 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-
 /**
  * Puerto TCP en el que escucha el servidor del frontend.
  * Toma el valor de `process.env.PUERTO` o `8081` por defecto.
@@ -14,7 +13,6 @@ const path = require("path");
  * @type {number}
  */
 const PUERTO = Number.parseInt(process.env.PUERTO || "8081", 10);
-
 /**
  * URL pública base de `API_Central` accesible desde el navegador, sin barras finales ni sufijo `/api`.
  * Ejemplo en AWS: `http://184.194.154.93:3000`.
@@ -26,14 +24,12 @@ const API_CENTRAL_URL = (process.env.API_CENTRAL_URL || "")
   .trim()
   .replace(/\/+$/, "")
   .replace(/\/api$/, "");
-
 /**
  * Ruta absoluta al fichero `index.html` servido en `/` y `/index.html`.
  *
  * @type {string}
  */
 const INDEX_PATH = path.join(__dirname, "public", "index.html");
-
 /**
  * Atiende todas las peticiones HTTP entrantes del servidor del frontend.
  *
@@ -65,30 +61,25 @@ function manejarPeticion(req, res) {
     });
     return;
   }
-
   if (req.method === "GET" && url.pathname === "/config") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ apiCentralUrl: API_CENTRAL_URL }));
     return;
   }
-
   if (req.method === "GET" && url.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true }));
     return;
   }
-
   res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
   res.end("No encontrado");
 }
-
 /**
  * Instancia del servidor HTTP del frontend.
  *
  * @type {import("http").Server}
  */
 const server = http.createServer(manejarPeticion);
-
 server.listen(PUERTO, "0.0.0.0", () => {
   console.log(`[FRONT] Escuchando en http://0.0.0.0:${PUERTO}`);
   console.log(`[FRONT] API_CENTRAL_URL = ${API_CENTRAL_URL || "(automática: mismo host, puerto 3000)"}`);
