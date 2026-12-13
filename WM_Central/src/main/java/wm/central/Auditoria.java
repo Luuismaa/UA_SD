@@ -55,7 +55,8 @@ public class Auditoria {
 
     //Mismo formato de fecha que el Registry (Node): 2026-12-12T10:31:07+01:00.
     //'xxx' escribe siempre el desfase como +HH:MM; con 'XXX' en UTC saldría 'Z' y no coincidiría
-    private static final DateTimeFormatter FORMATO_FECHA = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx");
+    //De paquete: la foto del estado (FotoEstado, VigilanteKafka) usa el mismo formato
+    static final DateTimeFormatter FORMATO_FECHA = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx");
 
     //Un actor solo puede ser un identificador corto: WS-03, FO-02, CENTRAL... Lo que no lo sea
     //(p. ej. un id inventado que llega en un AUTH) se guarda como DESCONOCIDO

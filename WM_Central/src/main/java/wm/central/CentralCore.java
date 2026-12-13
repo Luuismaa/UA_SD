@@ -42,6 +42,10 @@ public class CentralCore {
     private final RegistroEstaciones registro;
     //null hasta que Kafka está disponible (la Central atiende sockets aunque Kafka no esté)
     private volatile KafkaCentralManager kafkaManager;
+    //¿Kafka responde AHORA? (no solo "conectó al arrancar"). Lo usan el panel y la foto del estado
+    private final VigilanteKafka vigilanteKafka;
+    //Foto del estado en la BD, una vez por segundo, para API_Central (estado_ws y latidos)
+    private final FotoEstado fotoEstado;
 
     //Planificador de tareas: ningún hilo se queda parado esperando. En vez de dormir esperando,
     //le pedimos que ejecute una tarea más tarde y el hilo actual queda libre
@@ -59,6 +63,8 @@ public class CentralCore {
         this.bd = new BaseDatos(rutaDB);
         this.auditoria = new Auditoria(bd);
         this.registro = new RegistroEstaciones(bd, auditoria);
+        this.vigilanteKafka = new VigilanteKafka(broker, auditoria);
+        this.fotoEstado = new FotoEstado(registro, bd, vigilanteKafka);
     }
 
     /**
@@ -78,6 +84,9 @@ public class CentralCore {
         log(registro.getEstaciones().size() + " estaciones registradas en la BD");
         //Después, cada SINCRONIZAR_S segundos, para ver las altas y bajas que haga el Registry
         planificador.scheduleWithFixedDelay(this::sincronizarEstaciones, SINCRONIZAR_S, SINCRONIZAR_S, TimeUnit.SECONDS);
+        //Estado para API_Central (cada uno en su hilo: ni la BD ni Kafka caídos frenan lo demás)
+        vigilanteKafka.arrancar();
+        fotoEstado.arrancar();
         planificador.execute(this::inicializarKafka);
         //Hilo propio: el bucle de accept no termina nunca y no debe ocupar un hilo del planificador
         new Thread(this::iniciarSockets, "servidor-sockets").start();
@@ -116,6 +125,7 @@ public class CentralCore {
             registro.setKafkaManager(k);
             k.iniciarEscucha();
             kafkaManager = k;
+            vigilanteKafka.marcarConectada();
             log("[KAFKA] Conectado con Kafka en " + broker);
 
             //Estado de todas las estaciones a los FO, cada 5 s (además de en cada cambio)
@@ -182,8 +192,12 @@ public class CentralCore {
         return registro;
     }
 
+    /**
+     * ¿Se puede usar Kafka ahora mismo? Conectó en su día Y responde en la última comprobación
+     * (en la R1 solo se miraba lo primero: si Kafka se caía después, el panel no se enteraba).
+     */
     public boolean isKafkaConectado() {
-        return kafkaManager != null;
+        return kafkaManager != null && vigilanteKafka.isOk();
     }
 
     public String getBroker() {

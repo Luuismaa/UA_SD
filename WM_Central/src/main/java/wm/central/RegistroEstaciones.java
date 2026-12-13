@@ -441,12 +441,15 @@ public class RegistroEstaciones {
      * su estado operativo (o a FUGA si terminó por una fuga: el aviso del Monitor puede llegar un
      * instante después). Si entretanto pasó a FUGA, FUERA_SERVICIO o DESCONECTADA, se respeta.
      */
-    public synchronized void finalizarRiego(String id, boolean porFuga) {
+    public synchronized void finalizarRiego(String id, boolean porFuga, double volumenTotal) {
         Estacion est = estaciones.get(id);
         if (est == null) {
             return;
         }
         est.setCaudal(0.0);
+        //El total del riego es el del FIN (o el que calcula la Central si se cerró por desconexión):
+        //la última telemetría puede ser de hasta 1 s antes y quedarse corta
+        est.setVolumen(volumenTotal);
         est.setOperario(null);
         if (est.getEstado() == EstadoWS.REGANDO) {
             EstadoWS siguiente = !est.isConectada() ? EstadoWS.DESCONECTADA
