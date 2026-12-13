@@ -86,10 +86,12 @@ Tiempo estimado total: unas 15 h. Hay 14 h entre sábado y domingo, más las pru
 - [x] Recoger las altas y bajas que hace el Registry (cambios de `registrada`). (Hecho en el bloque 3: `sincronizar` cada 2 s.)
 
 ### Bloque 11. Despliegue en AWS (2 h) 🔴
-- [ ] Copia de seguridad de `central.db` en AWS **antes** de migrar.
-- [ ] `compose-cloud.yml`: central, registry, api-central y front con el volumen compartido. Los secretos van en un `.env` en el servidor (no en Git) y los certificados montados.
-- [ ] CI: añadir `wm-api-central`, `wm-registry`, `wm-w` y `wm-front` al workflow.
-- [ ] Security Group: puertos 5050, 8080, 8443, 3000 y 8081.
+- [x] `compose-cloud.yml`: central, registry, api-central y front con el volumen compartido. Los secretos van en un `.env` en el servidor (no en Git) y los certificados montados. Ensayado en local con una BD de la R1 (migra sola).
+- [x] `scripts/preparar_cloud.sh`: certificados con la IP de AWS, secretos aleatorios y paquetes para pegar en AWS y en el laboratorio.
+- [x] CI: añadir `wm-api-central`, `wm-registry`, `wm-w` y `wm-front` al workflow (linux/amd64).
+- [x] `GUIA_DESPLIEGUE.md` reescrita para la R2.
+- [ ] Merge de `develop` a `master` y las 7 imágenes en verde en Actions.
+- [ ] En AWS (guía, sección 2): puertos 8443, 3000 y 8081 en el Security Group, copia de seguridad de `central.db`, clonar, pegar secretos y `compose up`.
 
 ### Bloque 12. Pruebas y memoria (con Jaime) 🔴
 - [ ] Matriz de caídas de T4 con `docker kill`.

@@ -1,0 +1,98 @@
+# Parte cloud de la Release 2: todo lo que corre en la EC2 "WM-Central" de AWS.
+# (Kafka va en su propia EC2, "Broker-Kafka", y no se toca.)
+#
+#   central      WM_Central   :5050 socket TLS con los Monitors · :8080 panel web de la Central
+#   registry     WM_Registry  :8443 HTTPS (alta, baja y token de las WS)
+#   api-central  API_Central  :3000 HTTP (la usan el Front y WM_W)
+#   front        Front        :8081 HTTP (la página web pública)
+#
+# Los cuatro comparten UNA base de datos SQLite (D2): el volumen "central-datos" montado en /data
+# de cada contenedor. Es el mismo volumen que ya usaba la Central de la R1, así que no se pierde nada.
+#
+# Uso en el servidor (desde la carpeta del repo clonado):
+#   sudo docker compose -f compose-cloud.yml up -d        # arrancar / actualizar
+#   sudo docker compose -f compose-cloud.yml ps           # estado
+#   sudo docker compose -f compose-cloud.yml logs -f central
+#
+# Lo que NO está en este fichero (y por eso se puede subir a GitHub):
+#   - Las contraseñas y claves: se leen del fichero ".env" de esta misma carpeta, que solo existe
+#     en el servidor (.gitignore). Lo genera scripts/preparar_cloud.sh. Ver .env.example.
+#   - Los certificados con clave privada: se montan desde ./certs (también fuera de Git).
+
+name: wm-cloud
+
+services:
+  central:
+    image: ${DOCKERHUB_USER:-luuiss}/wm-central:latest
+    # Si el contenedor se cae (o la máquina se reinicia), Docker lo vuelve a arrancar solo.
+    # Solo se queda parado si lo paramos nosotros (docker compose stop / down).
+    restart: unless-stopped
+    ports:
+      - "5050:5050"     # Monitors (TLS)
+      - "8080:8080"     # panel web de la Central
+    environment:
+      KAFKA_BROKER: ${KAFKA_BROKER:?Falta KAFKA_BROKER en .env}
+      KEYSTORE_PASSWORD: ${KEYSTORE_PASSWORD:?Falta KEYSTORE_PASSWORD en .env}
+      TZ: Europe/Madrid
+      # La t2.micro tiene 1 GB de RAM para cuatro procesos: se limita la memoria de la JVM
+      # (sin esto, cada JVM se reserva hasta 1/4 de la RAM de la máquina)
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    volumes:
+      - datos:/data
+      # Solo su keystore, de solo lectura (:ro). El Registry no ve la clave de la Central ni al revés
+      - ./certs/central-keystore.p12:/certs/central-keystore.p12:ro
+    # "Sano" = ya existe la BD. El Registry espera a esto para arrancar (ver depends_on)
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /data/central.db"]
+      interval: 3s
+      retries: 40
+
+  registry:
+    image: ${DOCKERHUB_USER:-luuiss}/wm-registry:latest
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:?Falta REGISTRY_API_KEY en .env}
+      TOKEN_DURACION_S: ${TOKEN_DURACION_S:-3600}
+      TZ: Europe/Madrid
+    volumes:
+      - datos:/data
+      - ./certs/registry-cert.pem:/certs/registry-cert.pem:ro
+      - ./certs/registry-key.pem:/certs/registry-key.pem:ro
+    # El Registry no crea la BD (la crea la Central) y sale con error si no está.
+    # Solo afecta al arranque: si después cae la Central, el Registry sigue funcionando.
+    depends_on:
+      central:
+        condition: service_healthy
+
+  api-central:
+    image: ${DOCKERHUB_USER:-luuiss}/wm-api-central:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      API_CENTRAL_KEY: ${API_CENTRAL_KEY:?Falta API_CENTRAL_KEY en .env}
+      TZ: Europe/Madrid
+      JAVA_TOOL_OPTIONS: -Xmx128m
+    volumes:
+      - datos:/data
+    # Sin depends_on a propósito: si la BD aún no existe responde 503 y empieza a funcionar sola
+    # cuando aparece. Así no depende de nadie para arrancar (resiliencia).
+
+  front:
+    image: ${DOCKERHUB_USER:-luuiss}/wm-front:latest
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      # Vacío = el navegador usa http://<la misma IP desde la que abrió el Front>:3000,
+      # que en AWS es justo API_Central. Solo hace falta si la API estuviera en otra dirección.
+      API_CENTRAL_URL: ${API_CENTRAL_URL:-}
+      TZ: Europe/Madrid
+
+volumes:
+  datos:
+    # Nombre fijo: es el volumen que ya existe en AWS desde la R1 (Docker avisa de que no lo
+    # creó compose y lo usa igual). Si no existe, se crea vacío y la Central crea la BD.
+    name: central-datos

@@ -22,3 +22,7 @@ certs/
 #Ficheros auxiliares de SQLite en modo WAL (se crean junto a central.db)
 *.db-wal
 *.db-shm
+
+#Secretos del despliegue: el .env del servidor y lo que genera scripts/preparar_cloud.sh
+.env
+desplegar/

@@ -11,6 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Estado compartido de todas las estaciones que conoce la Central.
@@ -51,6 +54,17 @@ public class RegistroEstaciones {
 
     //null mientras Kafka no esté disponible: la Central sigue funcionando por sockets
     private volatile KafkaCentralManager kafkaManager;
+
+    //Segundos tras el CLAVE_OK en los que se repite la orden de sincronización (ver claveConfirmada).
+    //Un Engine recién arrancado tarda unos 3 s en empezar a recibir de Kafka; 5 s deja margen.
+    private static final int SEGUNDOS_REPETIR_SINCRONIZACION = 5;
+    //Hilo que programa esa repetición. Programar una tarea no es una espera: el hilo que atiende
+    //el CLAVE_OK sigue con lo suyo al momento (regla del proyecto: nada de Thread.sleep)
+    private final ScheduledExecutorService programador = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "sincronizar-engine");
+        t.setDaemon(true);
+        return t;
+    });
 
     public RegistroEstaciones(BaseDatos bd, Auditoria auditoria) {
         this.bd = bd;
@@ -367,6 +381,10 @@ public class RegistroEstaciones {
      *    acaba igual que la Central, aunque se haya reiniciado y no recuerde si estaba bloqueado,
      *    o aunque la Central se haya reiniciado entre el REAUTH y el CLAVE_OK. Las dos órdenes se
      *    pueden repetir sin problema.
+     *  - Esa orden se REPITE a los 5 s (repetirSincronizacion). Si el Engine acaba de arrancar,
+     *    su consumidor de Kafka tarda unos 3 s en recibir la partición y solo lee lo que llega
+     *    desde ese momento (grupo nuevo + "latest"): la primera orden se perdería y el Engine
+     *    no sabría que está bloqueado. La segunda ya la recibe.
      */
     public synchronized void claveConfirmada(String id) {
         Estacion est = estaciones.get(id);
@@ -386,6 +404,35 @@ public class RegistroEstaciones {
         //En FUGA o REGANDO no se toca: ya volverá a su estado operativo al terminar
         if (est.getEstado() == EstadoWS.DISPONIBLE || est.getEstado() == EstadoWS.FUERA_SERVICIO) {
             cambiarEstado(est, estadoOperativo(est));
+        }
+        programador.schedule(() -> repetirSincronizacion(id), SEGUNDOS_REPETIR_SINCRONIZACION, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Segunda orden de sincronización tras un CLAVE_OK (ver claveConfirmada).
+     *
+     * No reenvía la orden de hace 5 s: vuelve a mirar el estado de AHORA, porque en ese tiempo
+     * pueden haber cambiado las causas (llega una alerta, el operador pulsa Bloquear...).
+     * Solo se envía si la WS está quieta (DISPONIBLE o FUERA_SERVICIO):
+     *  - REGANDO: un BLOQUEAR cortaría el riego, y las alertas de clima esperan a su FIN.
+     *  - FUGA o DESCONECTADA: ya recibirá la orden que toque cuando se resuelva o vuelva.
+     * enviarOrden comprueba además que haya Kafka y que la WS tenga clave (no revocada).
+     * synchronized, como el resto: lee estado y causas sin que otro hilo los cambie a medias.
+     * Si algo falla, se captura: una excepción que se escapa de una tarea programada se pierde
+     * sin avisar.
+     */
+    private synchronized void repetirSincronizacion(String id) {
+        try {
+            Estacion est = estaciones.get(id);
+            if (est == null || !est.isConectada()) {
+                return;
+            }
+            EstadoWS estado = est.getEstado();
+            if (estado == EstadoWS.DISPONIBLE || estado == EstadoWS.FUERA_SERVICIO) {
+                enviarOrden(est, (est.getCausas().isEmpty() ? "ACTIVAR#" : "BLOQUEAR#") + id);
+            }
+        } catch (RuntimeException e) {
+            log(id, "no se ha podido repetir la orden de sincronización: " + e.getMessage());
         }
     }
 
