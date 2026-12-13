@@ -4,7 +4,7 @@ WORKDIR /build
 COPY . .
 RUN mvn -B -DskipTests -pl WM_W -am package
 
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:17-jre
 
 WORKDIR /app
 COPY --from=builder /build/WM_W/target/WM_W.jar app.jar
