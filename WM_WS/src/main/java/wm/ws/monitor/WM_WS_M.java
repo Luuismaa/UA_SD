@@ -41,7 +41,7 @@ import wm.common.security.MensajeNoComprensibleException;
  */
 public class WM_WS_M {
 
-    private static final int TIMEOUT_CENTRAL_MS = 30000;
+    private static final int TIMEOUT_CENTRAL_MS = 5000;
     /** Cada cuánto se envía un LATIDO a la Central (la Central da la WS por caída a los 3 s). */
     private static final int LATIDO_MS = 1000;
     /** Espera entre intentos de conexión cuando la Central no está disponible. */
